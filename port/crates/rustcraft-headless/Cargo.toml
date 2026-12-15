@@ -9,3 +9,4 @@ path = "src/main.rs"
 
 [dependencies]
 rustcraft = { path = "../rustcraft" }
+serde_json = "1"

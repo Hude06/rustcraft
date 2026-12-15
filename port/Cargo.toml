@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/rustcraft", "crates/rustcraft-headless"]
+resolver = "2"

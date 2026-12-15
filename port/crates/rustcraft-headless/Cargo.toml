@@ -1,0 +1,11 @@
+[package]
+name = "rustcraft-headless"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rustcraft-headless"
+path = "src/main.rs"
+
+[dependencies]
+rustcraft = { path = "../rustcraft" }

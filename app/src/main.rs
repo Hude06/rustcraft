@@ -325,7 +325,15 @@ impl App {
                 } else if let Some((sr, sg, sb)) = sky::sun((dx, dy, dz), 0.9992) {
                     (sr, sg, sb)
                 } else {
-                    sky::sky_color(dy)
+                    // Sky with a soft warm halo around the sun disc.
+                    let (mut sr, mut sg, mut sb) = sky::sky_color(dy);
+                    if let Some(g) = sky::sun_glow((dx, dy, dz), 0.93) {
+                        let k = g * 0.55;
+                        sr = (sr as f64 + (255.0 - sr as f64) * k) as u8;
+                        sg = (sg as f64 + (244.0 - sg as f64) * k) as u8;
+                        sb = (sb as f64 + (214.0 - sb as f64) * k) as u8;
+                    }
+                    (sr, sg, sb)
                 };
                 self.fb[py * FB_W + px] =
                     0xFF00_0000 | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | (c.2 as u32);

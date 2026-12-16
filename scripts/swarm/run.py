@@ -16,8 +16,8 @@ import sys
 OUT = os.environ.get("SWARM_OUT", "out")
 CASES = os.environ.get("SWARM_CASES", "cases")
 
-REF_BIN = os.environ.get("RUSTCRAFT_REF", "ref/target/release/rustcraft-ref")
-PORT_BIN = os.environ.get("RUSTCRAFT_PORT", "port/target/release/rustcraft-headless")
+REF_BIN = os.environ.get("RUSTCRAFT_REF", "python3 scripts/swarm/ref.py").split()
+PORT_BIN = os.environ.get("RUSTCRAFT_PORT", "port/target/release/rustcraft-headless").split()
 
 VALID = {"worldgen", "physics", "state", "save", "interop"}
 
@@ -38,12 +38,12 @@ def main() -> int:
     outdir = os.path.join(OUT, f"{side}-{cat}")
     os.makedirs(outdir, exist_ok=True)
     binpath = REF_BIN if side == "ref" else PORT_BIN
-    if not os.path.exists(binpath):
-        print(f"{side} binary not built yet: {binpath}", file=sys.stderr)
+    if not os.path.exists(binpath[0]):
+        print(f"{side} binary not built yet: {binpath[0]}", file=sys.stderr)
         print("ref side: task harness-ref. port side: task port-skeleton.", file=sys.stderr)
         return 1
 
-    cmd = [binpath, "--category", cat, "--cases", CASES, "--out", outdir]
+    cmd = binpath + ["--category", cat, "--cases", CASES, "--out", outdir]
     if smoke:
         cmd += ["--smoke"]
     r = subprocess.run(cmd)

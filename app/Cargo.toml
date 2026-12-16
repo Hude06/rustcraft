@@ -1,0 +1,9 @@
+[package]
+name = "emberfall-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rustcraft = { path = "../port/crates/rustcraft" }
+winit = "0.30"
+softbuffer = "0.4"

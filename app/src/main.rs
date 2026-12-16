@@ -418,6 +418,26 @@ impl App {
             });
             self.jump = false;
         }
+        if self.keys.contains("ctrl") {
+            inputs.push(Input {
+                tick: self.tick,
+                op: "sprint".into(),
+                dx: 0.0,
+                dz: 0.0,
+                target: None,
+                recipe: None,
+            });
+        }
+        if self.keys.contains("shift") {
+            inputs.push(Input {
+                tick: self.tick,
+                op: "sneak".into(),
+                dx: 0.0,
+                dz: 0.0,
+                target: None,
+                recipe: None,
+            });
+        }
         for (op, (x, y, z)) in self.pending.drain(..) {
             inputs.push(Input {
                 tick: self.tick,
@@ -616,6 +636,12 @@ impl ApplicationHandler for App {
                             }
                         }
                         Key::Named(NamedKey::Space) => self.jump = true,
+                        Key::Named(NamedKey::Control) => {
+                            self.keys.insert("ctrl".into());
+                        }
+                        Key::Named(NamedKey::Shift) => {
+                            self.keys.insert("shift".into());
+                        }
                         Key::Named(NamedKey::Enter) => {
                             if self.screen == menu::Screen::Main {
                                 self.screen = menu::Screen::Play;
@@ -634,6 +660,15 @@ impl ApplicationHandler for App {
                 ElementState::Released => {
                     if let Key::Character(c) = &event.logical_key {
                         self.keys.remove(&c.to_lowercase());
+                    }
+                    match &event.logical_key {
+                        Key::Named(NamedKey::Control) => {
+                            self.keys.remove("ctrl");
+                        }
+                        Key::Named(NamedKey::Shift) => {
+                            self.keys.remove("shift");
+                        }
+                        _ => {}
                     }
                 }
             },

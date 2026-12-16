@@ -266,6 +266,51 @@ pub fn texel_raw(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
                 122.0 * base + 80.0 * fleck,
             )
         }
+        ASHGRIT => {
+            // Gravel: mixed grey-brown pebbles.
+            let base = (0.55 + 0.45 * n) * (0.85 + 0.3 * m);
+            (118.0 * base, 110.0 * base, 100.0 * base)
+        }
+        SAND => {
+            // Sand: pale tan, fine grain.
+            let base = (0.7 + 0.3 * n) * (0.9 + 0.2 * m);
+            (210.0 * base, 198.0 * base, 150.0 * base)
+        }
+        COBBLE => {
+            // Cobblestone: rounded grey lumps with dark mortar.
+            let lump = if n > 0.5 { 1.0 } else { 0.75 };
+            let base = (0.6 + 0.4 * n) * lump * (0.85 + 0.3 * m);
+            (110.0 * base, 110.0 * base, 116.0 * base)
+        }
+        PLANKS => {
+            // Oak planks: horizontal boards with grain lines.
+            let board = (v as f64 / 4.0).floor();
+            let grain = noise(block, face, u, board as u32) * 0.5 + n * 0.3;
+            let base = (0.6 + 0.4 * grain) * (0.9 + 0.2 * m);
+            (170.0 * base, 140.0 * base, 90.0 * base)
+        }
+        GLASS => {
+            // Glass: mostly transparent pale tint with a bright rim.
+            let rim = u == 0 || v == 0 || u == 15 || v == 15;
+            let base = if rim { 0.9 } else { 0.55 + 0.2 * n };
+            (190.0 * base, 220.0 * base, 235.0 * base)
+        }
+        LAVA => {
+            // Lava: bright orange with darker crust pockets.
+            let crust = if n < 0.3 { 0.6 } else { 1.0 };
+            let base = (0.7 + 0.3 * n) * crust;
+            (230.0 * base, 110.0 * base, 30.0 * base)
+        }
+        IRON => {
+            // Iron ore: stone with tan-orange nuggets.
+            let fleck = if n2 > 0.75 { 1.0 } else { 0.0 };
+            let base = (0.62 + 0.38 * n) * (0.85 + 0.3 * m);
+            (
+                112.0 * base + 90.0 * fleck,
+                112.0 * base + 70.0 * fleck,
+                118.0 * base + 50.0 * fleck,
+            )
+        }
         _ => {
             // Unknown/air: neutral magenta placeholder.
             (200.0, 60.0, 200.0)

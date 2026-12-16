@@ -6,33 +6,49 @@
 
 /// Slot order: block ids 1..9 (TURF, LOAM, ROCK, CORE, BARK, LEAF, MOSS,
 /// WATER, WIRE).
-pub const SLOTS: [u16; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub const SLOTS: [u16; 16] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+];
 
 pub fn name(id: u16) -> &'static str {
     match id {
-        1 => "TURF",
-        2 => "LOAM",
-        3 => "ROCK",
-        4 => "CORE",
-        5 => "BARK",
-        6 => "LEAF",
-        7 => "MOSS",
+        1 => "GRASS BLOCK",
+        2 => "DIRT",
+        3 => "STONE",
+        4 => "COAL ORE",
+        5 => "OAK LOG",
+        6 => "OAK LEAVES",
+        7 => "MOSS BLOCK",
         8 => "WATER",
-        _ => "WIRE",
+        9 => "REDSTONE",
+        10 => "GRAVEL",
+        11 => "SAND",
+        12 => "COBBLESTONE",
+        13 => "OAK PLANKS",
+        14 => "GLASS",
+        15 => "LAVA",
+        _ => "IRON ORE",
     }
 }
 
 fn swatch(id: u16) -> (u8, u8, u8) {
     match id {
-        1 => (96, 160, 80),   // turf green
-        2 => (122, 86, 60),   // loam brown
-        3 => (122, 122, 128), // rock grey
-        4 => (255, 140, 40),  // embercore orange
-        5 => (110, 80, 50),   // bark brown
-        6 => (120, 220, 120), // glowleaf green
-        7 => (90, 180, 110),  // glowmoss teal
-        8 => (60, 110, 220),  // water blue
-        _ => (200, 90, 30),   // wire ember
+        1 => (96, 160, 80),    // grass green
+        2 => (122, 86, 60),    // dirt brown
+        3 => (122, 122, 128),  // stone grey
+        4 => (60, 60, 60),     // coal ore dark
+        5 => (110, 80, 50),    // oak log brown
+        6 => (120, 220, 120),  // oak leaves green
+        7 => (90, 180, 110),   // moss teal
+        8 => (60, 110, 220),   // water blue
+        9 => (200, 40, 40),    // redstone red
+        10 => (130, 125, 120), // gravel grey
+        11 => (210, 200, 150), // sand tan
+        12 => (110, 110, 115), // cobblestone grey
+        13 => (170, 140, 90),  // oak planks tan
+        14 => (190, 220, 235), // glass pale blue
+        15 => (230, 110, 30),  // lava orange
+        _ => (180, 150, 130),  // iron ore tan-grey
     }
 }
 
@@ -117,14 +133,15 @@ fn text_w(text: &str, scale: i64) -> i64 {
     (text.len() as i64) * 4 * scale - scale
 }
 
-const SLOT: i64 = 18;
-const GAP: i64 = 2;
+const SLOT: i64 = 16;
+const GAP: i64 = 1;
 
 /// Draw the hotbar strip and the selected block's name.
 pub fn draw(fb: &mut [u32], w: usize, h: usize, selected: usize) {
-    let total = 9 * SLOT + 8 * GAP;
+    let n = SLOTS.len();
+    let total = n as i64 * SLOT + (n as i64 - 1) * GAP;
     let x0 = (w as i64 - total) / 2;
-    let y0 = h as i64 - SLOT - 8;
+    let y0 = h as i64 - SLOT - 6;
 
     // Name of the selected block, centred above the strip.
     let name = name(SLOTS[selected]);
@@ -138,23 +155,20 @@ pub fn draw(fb: &mut [u32], w: usize, h: usize, selected: usize) {
         let sel = i == selected;
         let border = if sel { 0xFFFF_FF00u32 } else { 0xFF_B0B0B0u32 };
         let bg = 0xFF_181818u32;
-        // Border box.
         for dy in 0..SLOT {
             for dx in 0..SLOT {
                 let edge = dx == 0 || dy == 0 || dx == SLOT - 1 || dy == SLOT - 1;
                 put(fb, w, h, x + dx, y0 + dy, if edge { border } else { bg });
             }
         }
-        // Block swatch inside the slot.
         let (r, g, b) = swatch(id);
         let sw = swatch_color(r, g, b);
-        for dy in 4..SLOT - 4 {
-            for dx in 4..SLOT - 4 {
+        for dy in 3..SLOT - 3 {
+            for dx in 3..SLOT - 3 {
                 put(fb, w, h, x + dx, y0 + dy, sw);
             }
         }
-        // Slot number under the swatch corner.
-        text(fb, w, h, x + 2, y0 + SLOT - 8, &(i + 1).to_string(), 1, 0xFF_E0E0E0u32);
+        text(fb, w, h, x + 1, y0 + SLOT - 6, &(i + 1).to_string(), 1, 0xFF_E0E0E0u32);
     }
 }
 

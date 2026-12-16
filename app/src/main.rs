@@ -17,6 +17,7 @@ use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
 mod hud;
 mod interact;
+mod menu;
 mod gpu;
 mod sky;
 mod textures;
@@ -201,8 +202,10 @@ struct App {
     last: Instant,
     acc: f64,
     last_mouse: Option<(f64, f64)>,
-    /// Hotbar slot selected (0..9).
+    /// Hotbar slot selected (0..16).
     selected: usize,
+    /// Current menu screen.
+    screen: menu::Screen,
     /// True while the cursor is grabbed (mouse-look active).
     grabbed: bool,
     /// Engine ops queued by clicks, drained on the next sim step.
@@ -238,6 +241,7 @@ impl App {
             acc: 0.0,
             last_mouse: None,
             selected: 0,
+            screen: menu::Screen::Main,
             grabbed: false,
             pending: Vec::new(),
             ctx: None,
@@ -483,6 +487,12 @@ impl App {
             self.fb[(cyy as isize + off) as usize * FB_W + cx] = u32::MAX;
         }
         hud::draw(&mut self.fb, FB_W, FB_H, self.selected);
+        match self.screen {
+            menu::Screen::Main => menu::draw_main(&mut self.fb, FB_W, FB_H),
+            menu::Screen::Pause => menu::draw_pause(&mut self.fb, FB_W, FB_H),
+            menu::Screen::Inv => menu::draw_inv(&mut self.fb, FB_W, FB_H, self.selected),
+            menu::Screen::Play => {}
+        }
         // Debug: dump the framebuffer to a PGM when EMBERFALL_DUMP is set.
         if std::env::var_os("EMBERFALL_DUMP").is_some() {
             let mut out = Vec::with_capacity(FB_W * FB_H * 3 + 32);
@@ -553,7 +563,7 @@ impl ApplicationHandler for App {
         let window = event_loop
             .create_window(
                 WindowAttributes::default()
-                    .with_title("Emberfall")
+                    .with_title("Rustcraft")
                     .with_inner_size(LogicalSize::new(800, 450)),
             )
             .expect("create window");
@@ -592,15 +602,32 @@ impl ApplicationHandler for App {
                             let l = c.to_lowercase();
                             if l == "w" || l == "a" || l == "s" || l == "d" {
                                 self.keys.insert(l);
+                            } else if l == "e" {
+                                if self.screen == menu::Screen::Play {
+                                    self.screen = menu::Screen::Inv;
+                                } else if self.screen == menu::Screen::Inv {
+                                    self.screen = menu::Screen::Play;
+                                }
                             } else if let Some(d) = l.chars().next().filter(|ch| ch.is_ascii_digit())
                             {
                                 if d != '0' {
-                                    self.selected = (d as usize - 1).min(8);
+                                    self.selected = (d as usize - 1).min(15);
                                 }
                             }
                         }
                         Key::Named(NamedKey::Space) => self.jump = true,
-                        Key::Named(NamedKey::Escape) => self.set_grabbed(false),
+                        Key::Named(NamedKey::Enter) => {
+                            if self.screen == menu::Screen::Main {
+                                self.screen = menu::Screen::Play;
+                            }
+                        }
+                        Key::Named(NamedKey::Escape) => match self.screen {
+                            menu::Screen::Play => self.screen = menu::Screen::Pause,
+                            menu::Screen::Pause => self.screen = menu::Screen::Play,
+                            menu::Screen::Inv => self.screen = menu::Screen::Play,
+                            menu::Screen::Main => {}
+                        },
+                        Key::Character(c) if c.to_lowercase() == "e" => {}
                         _ => {}
                     }
                 }
@@ -622,6 +649,16 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state != ElementState::Pressed {
+                    return;
+                }
+                if self.screen != menu::Screen::Play {
+                    if button == MouseButton::Left {
+                        if self.screen == menu::Screen::Main
+                            || self.screen == menu::Screen::Pause
+                        {
+                            self.screen = menu::Screen::Play;
+                        }
+                    }
                     return;
                 }
                 match button {

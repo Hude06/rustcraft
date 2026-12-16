@@ -24,6 +24,13 @@ pub const LEAF: u16 = 6;
 pub const MOSS: u16 = 7;
 pub const WATER: u16 = 8;
 pub const WIRE: u16 = 9;
+pub const ASHGRIT: u16 = 10;
+pub const SAND: u16 = 11;
+pub const COBBLE: u16 = 12;
+pub const PLANKS: u16 = 13;
+pub const GLASS: u16 = 14;
+pub const LAVA: u16 = 15;
+pub const IRON: u16 = 16;
 
 /// Map a surface normal to a face index (0=top, 1=bottom, 2..=5 sides).
 /// `normal_axis` is the dominant axis (-1..1), `normal_sign` its sign.
@@ -39,7 +46,7 @@ pub fn face_of(normal_axis: i8, normal_sign: i8) -> u8 {
 /// The renderer may use this to skip or soften hard edges; `texel` already
 /// bakes the translucent look into the colours themselves.
 pub fn is_translucent(block: u16) -> bool {
-    block == LEAF || block == WATER
+    block == LEAF || block == WATER || block == GLASS
 }
 
 /// Deterministic 32-bit hash. Mixes three u32 inputs into a well-scrambled u32.
@@ -208,6 +215,57 @@ pub fn texel_raw(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
             let base = 0.6 + 0.4 * n;
             (150.0 * base + 100.0 * filament, 45.0 * base, 45.0 * base)
         }
+        ASHGRIT => {
+            // Ashgrit: dark grey-brown gritty patches.
+            let base = (0.5 + 0.5 * n) * (0.85 + 0.3 * m);
+            (86.0 * base, 78.0 * base, 70.0 * base)
+        }
+        SAND => {
+            // Sand: pale warm grains, fine speckle.
+            let base = 0.7 + 0.3 * n;
+            (218.0 * base, 196.0 * base, 140.0 * base)
+        }
+        COBBLE => {
+            // Cobblestone: grey with angular crack cells.
+            let cell = if (u / 4 + v / 4) % 2 == 0 { 0.8 } else { 1.0 };
+            let crack = if n < 0.2 { 0.6 } else { 1.0 };
+            let base = (0.6 + 0.4 * n) * cell * crack * (0.85 + 0.3 * m);
+            (120.0 * base, 120.0 * base, 124.0 * base)
+        }
+        PLANKS => {
+            // Oak planks: horizontal board grain with darker seams.
+            let board = v / 4;
+            let seam = if v % 4 == 0 { 0.7 } else { 1.0 };
+            let grain = 0.6 + 0.4 * noise(block, face, u, board * 7);
+            let base = grain * seam * (0.88 + 0.24 * m);
+            (170.0 * base, 130.0 * base, 80.0 * base)
+        }
+        GLASS => {
+            // Glass: near-transparent pale blue with an edge frame.
+            let edge = u == 0 || v == 0 || u == TEX as u32 - 1 || v == TEX as u32 - 1;
+            if edge {
+                (200.0, 220.0, 235.0)
+            } else {
+                (170.0 + 30.0 * n, 205.0 + 20.0 * n, 235.0)
+            }
+        }
+        LAVA => {
+            // Lava: bright orange/yellow with flowing cracks.
+            let flow = 0.5 + 0.5 * ((v as f64) * 0.8 + n * 2.0).sin();
+            let crack = if n < 0.25 { 0.5 } else { 1.0 };
+            let base = (0.6 + 0.4 * flow) * crack;
+            (230.0 * base, 110.0 * base + 60.0 * flow, 30.0 * base)
+        }
+        IRON => {
+            // Iron ore: grey stone with metallic flecks.
+            let fleck = if n2 > 0.8 { 1.0 } else { 0.0 };
+            let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m);
+            (
+                118.0 * base + 90.0 * fleck,
+                118.0 * base + 88.0 * fleck,
+                122.0 * base + 80.0 * fleck,
+            )
+        }
         _ => {
             // Unknown/air: neutral magenta placeholder.
             (200.0, 60.0, 200.0)
@@ -223,8 +281,8 @@ pub fn texel_raw(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
 /// Cached 16×16 atlas per (block, face). Built once on first use so the
 /// renderer's per-pixel path is an O(1) array read instead of recomputing
 /// noise/mottle/bevel for every pixel.
-static TABLES: [std::sync::OnceLock<[(u8, u8, u8); TN]>; 16 * 6] =
-    [const { std::sync::OnceLock::new() }; 16 * 6];
+static TABLES: [std::sync::OnceLock<[(u8, u8, u8); TN]>; 17 * 6] =
+    [const { std::sync::OnceLock::new() }; 17 * 6];
 
 const TN: usize = (TEX as usize) * (TEX as usize);
 
@@ -259,7 +317,10 @@ mod tests {
         // u8 is always in 0..=255, so the real guarantee is totality: every
         // (block, face, u, v) must produce a texel without panicking, and the
         // solid blocks must not collapse to pure black.
-        for block in [TURF, LOAM, ROCK, CORE, BARK, LEAF, MOSS, WATER, WIRE, AIR] {
+        for block in [
+            TURF, LOAM, ROCK, CORE, BARK, LEAF, MOSS, WATER, WIRE, AIR, ASHGRIT, SAND, COBBLE,
+            PLANKS, GLASS, LAVA, IRON,
+        ] {
             for face in 0..6u8 {
                 for u in 0..TEX as u32 {
                     for v in 0..TEX as u32 {
@@ -293,6 +354,27 @@ mod tests {
             }
         }
         assert!(seen.len() > 4, "turf texture collapsed to {} colors", seen.len());
+    }
+
+    #[test]
+    fn glass_and_water_are_translucent() {
+        assert!(is_translucent(WATER));
+        assert!(is_translucent(GLASS));
+        assert!(!is_translucent(ROCK));
+        assert!(!is_translucent(SAND));
+    }
+
+    #[test]
+    fn new_blocks_are_textured() {
+        for block in [SAND, COBBLE, PLANKS, LAVA, IRON, ASHGRIT] {
+            let mut seen = std::collections::HashSet::new();
+            for u in 0..TEX as u32 {
+                for v in 0..TEX as u32 {
+                    seen.insert(texel(block, 0, u, v));
+                }
+            }
+            assert!(seen.len() > 2, "block {block} collapsed to {} colors", seen.len());
+        }
     }
 
     #[test]

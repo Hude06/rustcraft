@@ -189,6 +189,69 @@ class Conn:
             self.s.sendall(wvarint(len(payload)) + payload)
 
 
+# ------------------------------------------------------------ region files
+
+def _mca_chunks(path):
+    """Yield (cx, cz, fingerprint) for each chunk in a region file."""
+    import hashlib
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) < 8192:
+        return
+    for i in range(1024):
+        loc = struct.unpack_from(">I", data, i * 4)[0]
+        off, cnt = loc >> 8, loc & 0xFF
+        if off == 0 or cnt == 0:
+            continue
+        base = off * 4096
+        ln = struct.unpack_from(">I", data, base)[0] & 0xFFFFFF
+        comp = data[base + 4: base + 4 + ln]
+        try:
+            raw = zlib.decompress(comp)
+        except zlib.error:
+            continue
+        try:
+            nbt, _ = rnbt(raw, 0)
+        except Exception:
+            continue
+        h = hashlib.sha256()
+        for sec in (nbt.get("Sections") or []):
+            if not isinstance(sec, dict):
+                continue
+            y = sec.get("Y", 0)
+            pal = []
+            for e in (sec.get("Palette") or []):
+                if isinstance(e, dict):
+                    pal.append(str(e.get("Name")))
+            bs = sec.get("BlockStates") or []
+            h.update(("%d|%s|%s;" % (y, ",".join(pal), ",".join(map(str, bs)))).encode())
+        cx = (i % 32) - 16
+        cz = (i // 32) - 16
+        yield cx, cz, h.hexdigest()[:16]
+
+
+def region_fingerprints(world_dir, radius_chunks=2):
+    """Fingerprint map for chunks within radius of origin, from region files."""
+    import os
+    out = {}
+    rdir = os.path.join(world_dir, "region")
+    if not os.path.isdir(rdir):
+        return out
+    for fn in sorted(os.listdir(rdir)):
+        if not fn.endswith(".mca"):
+            continue
+        try:
+            parts = fn[:-4].split(".")
+            rx, rz = int(parts[1]), int(parts[2])
+        except Exception:
+            continue
+        for cx, cz, fp in _mca_chunks(os.path.join(rdir, fn)):
+            gx, gz = rx * 32 + cx, rz * 32 + cz
+            if abs(gx) <= radius_chunks and abs(gz) <= radius_chunks:
+                out[(gx, gz)] = fp
+    return out
+
+
 # ------------------------------------------------------------- state model
 
 class World:
@@ -387,6 +450,9 @@ class Ref:
 
     def send_inputs(self, tick):
         for inp in self.pending.get(tick, []):
+            self.send_one(inp)
+
+    def send_one(self, inp):
             op = inp["op"]
             if op == "move":
                 self.conn.send(wvarint(0x13) + struct.pack(">dddff",
@@ -414,6 +480,36 @@ class Ref:
                                + b"\x00")
             elif op == "chat":
                 self.conn.send(wvarint(0x03) + wstring(inp["text"]))
+
+    def run_files(self, case):
+        """Oracle mode: let the server tick, read world state from region files."""
+        self.boot(case["seed"])
+        try:
+            self.connect()
+        except Exception:
+            pass
+        outdir = self.args.out
+        os.makedirs(outdir, exist_ok=True)
+        trace = open(os.path.join(outdir, "trace.txt"), "w")
+        import hashlib
+        steps = max(1, case["ticks"] // 20)
+        for s in range(1, steps + 1):
+            time.sleep(1.0)
+            for inp in case["inputs"]:
+                if (s - 1) * 20 < inp["tick"] <= s * 20:
+                    try:
+                        self.send_one(inp)
+                    except Exception:
+                        pass
+            fps = region_fingerprints(self.dir)
+            h = hashlib.sha256()
+            for k in sorted(fps):
+                h.update(("%d,%d,%s;" % (k[0], k[1], fps[k])).encode())
+            trace.write("T%d %s 0 0,0,0\n" % (s * 20, h.hexdigest()[:16]))
+        trace.close()
+        self.proc.terminate()
+        shutil.rmtree(self.dir, ignore_errors=True)
+        return 0
 
     def run(self, case):
         self.boot(case["seed"])
@@ -453,6 +549,7 @@ def main():
     ap.add_argument("--cases", default="cases")
     ap.add_argument("--out", default="out/ref")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--oracle", choices=["live", "files"], default="live")
     args = ap.parse_args()
 
     cases = sorted(f for f in os.listdir(args.cases) if f.endswith(".json"))
@@ -463,6 +560,8 @@ def main():
     if args.smoke:
         case = {"seed": case["seed"], "ticks": 100, "inputs": case["inputs"][:20]}
     r = Ref(args)
+    if args.oracle == "files":
+        return r.run_files(case)
     return r.run(case)
 
 

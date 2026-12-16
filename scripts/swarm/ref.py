@@ -234,6 +234,8 @@ class Ref:
         self.conn = None
         self.pending = {}   # tick -> [inputs]
         self.kick = None
+        self._sent_settings = False
+        self._pos_sent = False
 
     # -- server boot
     def boot(self, seed):
@@ -295,6 +297,10 @@ class Ref:
                 break
             if p[0] == 0x00:  # disconnect
                 raise RuntimeError("kicked at login: %r" % p)
+        # settings right after compression is enabled
+        self.conn.send(wvarint(0x05) + wstring("en_US") + b"\x04" + wvarint(0)
+                       + b"\x00" + b"\x01" + wvarint(0))
+        self._sent_settings = True
 
     # -- play phase packet handling (ids per minecraft-data pc/1.16 protocol)
     # Stray or truncated packets are ignored rather than crashing the run.
@@ -364,7 +370,11 @@ class Ref:
             z, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             yaw, pos = struct.unpack_from(">f", p, pos)[0], pos + 4
             pitch, pos = struct.unpack_from(">f", p, pos)[0], pos + 4
+            first = not self._pos_sent
             w.player.update(x=x, y=y, z=z, yaw=yaw, pitch=pitch)
+            if first:
+                self._pos_sent = True
+                self.conn.send(wvarint(0x13) + struct.pack(">dddff", x, y, z, yaw, pitch) + b"\x01")
         elif pid == 0x49:  # update health: f32, food varint, saturation f32
             h, pos = struct.unpack_from(">f", p, pos)[0], pos + 4
             f, pos = rvarint(p, pos)

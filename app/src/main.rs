@@ -17,6 +17,7 @@ use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
 mod hud;
 mod interact;
+mod gpu;
 mod sky;
 mod textures;
 
@@ -210,6 +211,9 @@ struct App {
     // owns the Window, so nothing borrows `self`.
     ctx: Option<softbuffer::Context<OwnedDisplayHandle>>,
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Window>>,
+    gpu: Option<gpu::Gpu>,
+    /// Leaked window reference used when the GPU path owns rendering.
+    win_ref: Option<&'static Window>,
     surf_w: u32,
     surf_h: u32,
     /// FPS measurement (frame count and time of last sample).
@@ -238,6 +242,8 @@ impl App {
             pending: Vec::new(),
             ctx: None,
             surface: None,
+            gpu: None,
+            win_ref: None,
             surf_w: 0,
             surf_h: 0,
             fps_frames: 0,
@@ -246,7 +252,10 @@ impl App {
     }
 
     fn window(&self) -> Option<&Window> {
-        self.surface.as_ref().map(|s| s.window())
+        if let Some(s) = self.surface.as_ref() {
+            return Some(s.window());
+        }
+        self.win_ref
     }
 
     /// Refill the windowed terrain cache centred on (cx,cz) if needed.
@@ -550,6 +559,19 @@ impl ApplicationHandler for App {
             .expect("create window");
         // Build the softbuffer resources immediately, transferring the window
         // into the Surface so it is owned and never borrows `self`.
+        // Try the GPU path first (while we still hold the window reference).
+        let use_gpu = std::env::var("EMBERFALL_GPU").unwrap_or_else(|_| "1".into()) != "0";
+        if use_gpu {
+            // Leak the window so the wgpu surface can be 'static; the GPU path
+            // owns rendering and does not use softbuffer.
+            let w: &'static Window = Box::leak(Box::new(window));
+            self.win_ref = Some(w);
+            self.gpu = gpu::Gpu::new(w);
+            if let Some(w) = self.window() {
+                w.request_redraw();
+            }
+            return;
+        }
         let display = event_loop.owned_display_handle();
         let ctx = softbuffer::Context::new(display).expect("softbuffer context");
         let surface = softbuffer::Surface::new(&ctx, window).expect("softbuffer surface");
@@ -633,10 +655,45 @@ impl ApplicationHandler for App {
                     guard += 1;
                 }
                 let t0 = Instant::now();
-                self.render();
+                let mut gpu_ok = false;
+                self.ensure_window(self.engine.x().floor() as i64, self.engine.z().floor() as i64);
+                if let Some(g) = self.gpu.as_mut() {
+                    let cy = self.yaw.cos();
+                    let sy = self.yaw.sin();
+                    let cp = self.pitch.cos();
+                    let sp = self.pitch.sin();
+                    let u = gpu::Uniforms {
+                        eye: [self.engine.x() as f32, (self.engine.y() + EYE) as f32, self.engine.z() as f32],
+                        _p0: 0.0,
+                        right: [cy as f32, 0.0, (-sy) as f32],
+                        _p1: 0.0,
+                        up: [(sy * sp) as f32, cp as f32, (cy * sp) as f32],
+                        _p2: 0.0,
+                        fwd: [(sy * cp) as f32, sp as f32, (cy * cp) as f32],
+                        _p3: 0.0,
+                        tanf: (FOV * 0.5).tan() as f32,
+                        aspect: (FB_W as f64 / FB_H as f64) as f32,
+                        step: STEP as f32,
+                        maxsteps: MAX_STEPS as f32,
+                        base_x: self.win_base.0 as i32,
+                        base_z: self.win_base.1 as i32,
+                        _p4: 0,
+                        _p5: 0,
+                    };
+                    gpu_ok = g
+                        .render(&u, &self.win, self.win_base)
+                        .map(|()| true)
+                        .unwrap_or(false);
+                }
                 let t1 = Instant::now();
-                self.present();
-                let t2 = Instant::now();
+                if !gpu_ok {
+                    self.render();
+                }
+                let t1b = Instant::now();
+                if !gpu_ok {
+                    self.present();
+                }
+                let t2 = t1b;
                 // FPS readout when EMBERFALL_FPS is set.
                 self.fps_frames += 1;
                 if std::env::var_os("EMBERFALL_FPS").is_some() {

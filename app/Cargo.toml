@@ -7,3 +7,6 @@ edition = "2021"
 rustcraft = { path = "../port/crates/rustcraft" }
 winit = "0.30"
 softbuffer = "0.4"
+wgpu = "0.20"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.3"

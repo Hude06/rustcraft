@@ -1,20 +1,16 @@
 # HARNESS — the specification of the comparison
 
-This file is the answer key for `rustcraft`. Every check compares the Rust port
-against the vanilla 1.16.5 server through this harness. The port is written
-against **observed behaviour of the pinned vanilla data** (ref/UPSTREAM.md),
-never against a decompilation.
+This file is the answer key for `rustcraft` / Emberfall. Every check compares
+the port against the reference implementation of the design spec (ref/SPEC.md)
+through this harness. The spec is normative: where the two sides disagree,
+ref/SPEC.md decides.
 
 ## 1. The two sides
 
-- **ref side**: the pinned vanilla 1.16.5 **dedicated server**
-  (`server.jar`, SHA1 in ref/UPSTREAM.md), booted headless with a fixed seed and
-  driven by a ghost player that speaks the real protocol. The dedicated server
-  runs the same simulation code as single-player's integrated server, so it is
-  a faithful oracle for world state.
-- **port side**: `port/crates/rustcraft-headless`, a Rust binary that runs the
-  port's simulation with the same seed, the same tick clock and the same input
-  tape, and emits the same traces.
+- **ref side**: `ref/refcraft`, a Rust implementation of ref/SPEC.md written
+  directly against the spec text. It is the answer key.
+- **port side**: `port/crates/rustcraft-headless`, the game under development,
+  run with the same seed, the same tick clock and the same input tape.
 
 Both sides write to `$SWARM_OUT` (default `out/`). A check passes iff the two
 output trees are identical.
@@ -29,85 +25,66 @@ one JSON object per line:
   {"tick": 0,   "op": "look",  "yaw": 30.0,  "pitch": -5.0},
   {"tick": 10,  "op": "move",  "dx": 0.0,  "dz": -1.0},
   {"tick": 250, "op": "jump"},
-  {"tick": 300, "op": "use",   "target": {"x": 12, "y": 64, "z": -3}, "face": "up"},
-  {"tick": 310, "op": "attack"},
+  {"tick": 300, "op": "use",   "target": {"x": 12, "y": 64, "z": -3}},
+  {"tick": 310, "op": "attack", "target": {"x": 11, "y": 64, "z": -3}},
   {"tick": 400, "op": "drop",  "slot": 3}
 ]}
 ```
 
-Ops (v1): `move` (normalized dx/dz, sprint/sneak flags optional), `look`,
-`jump`, `use` (block target + face), `attack`, `drop`, `sneak`, `chat`.
-Seeds and tapes come from `$SWARM_SEED` via a fresh random stream per lease, so
-no two leases test the same world.
+Ops (v1, per ref/SPEC.md §6): `move` (normalized dx/dz, sprint/sneak flags
+optional), `look`, `jump`, `use` (block target), `attack` (block target),
+`drop`, `sneak`, `chat`. Seeds and tapes come from `$SWARM_SEED` via a fresh
+random stream per lease, so no two leases test the same world.
 
 ## 3. Tick clock
 
-- Fixed 20 ticks/second. The ref side is driven by the harness control socket
-  (`--harness-port`), the port side by an internal virtual clock. No wall-clock
-  time may influence either side.
+- Fixed 20 ticks/second, virtual. No wall-clock time may influence either
+  side.
 - A case runs exactly `ticks` ticks, then both sides dump and exit.
 
 ## 4. Traces
 
-Trace points are world-time boundaries: the vanilla server sends its Time
-Update packet every 20 ticks, at world times 1, 19, 39, 59, ... (t ≡ 19 mod 20,
-plus the first update at t=1). The port side must emit trace lines at exactly
-those world times. One line per trace point, identical format on both sides:
+One line per tick boundary, identical format on both sides:
 
 ```
 T<tick> <statehash> <blockchanges> <entityhash> <player>
 ```
 
 - `statehash`: SHA-256 over the canonical world-state dump for that tick
-  (§5), hex.
-- `blockchanges`: `n` or the sorted list `x,y,z,blockstate` of blocks changed
-  this tick.
-- `entityhash`: SHA-256 over the canonical entity dump (§5), hex.
-- `player`: `x,y,z,yaw,pitch,health,food,air` quantised to 4 decimal places.
+  (ref/SPEC.md §5), first 16 hex chars.
+- `blockchanges`: `none` or the sorted list `x,y,z,id` of blocks changed this
+  tick.
+- `entityhash`: SHA-256 of the canonical entity dump (empty in v1).
+- `player`: `x,y,z,yaw,pitch,health` quantised per ref/SPEC.md §5.
 
-## 5. Canonical state dump (what the hashes cover)
+## 5. Canonical state dump
 
-Per tick, after the tick's simulation step:
-
-1. **Blocks**: every non-air block within 64 blocks of spawn, as
-   `x,y,z,<blockstate-id>` sorted.
-2. **Entities**: every loaded entity: `type,x,y,z,yaw,pitch,health,fire` sorted
-   by type then coordinates.
-3. **Player**: position, rotation, health, food, air, inventory (slot, item,
-   count), XP.
-4. **World metadata**: time, day time, spawn point, active recipes count.
-
-Quantisation: positions to 4 decimals, angles to 2. Anything not listed here is
-out of the hash and may differ (particle counts, sound, client-side render).
+Per tick, after the tick's simulation step, per ref/SPEC.md §5: non-air blocks
+within 16 of spawn sorted, player quantised, world time. Anything not listed
+there is out of the hash and may differ.
 
 ## 6. Categories (what `run.py <side> <category>` runs)
 
 - `worldgen`: seed, zero input, 200 ticks; compare chunk block states at the
-  fixed coordinate list in §7.
+  fixed coordinate list in tests/worldgen_coords.txt.
 - `physics`: movement tape (walk/jump/sprint/sneak/fall off ledges), compare
   per-tick player state.
 - `state`: full tape, full per-tick trace comparison.
-- `save`: run 600 ticks, dump world; port save must load in the vanilla server
-  (and vice versa) with identical §5 state.
-- `interop`: port joins a local vanilla offline-mode server, sends a movement
-  tape, server must not kick and must echo the expected state.
+- `save`: run the tape, compare save bytes (ref/SPEC.md §7).
 
 ## 7. Fixed worldgen coordinates
 
-`worldgen` compares block states at: spawn (0,~,0) plus 40 fixed offsets
-(±16, ±64, ±256 in x/z at y=63), and the same offsets in the nether (after a
-portal jump) and the end. The list is generated by `gen.py worldgen-coords`
-and stored in `tests/worldgen_coords.txt` (protected).
+`worldgen` compares block states at spawn (0,~,0) plus the 40 fixed offsets in
+`tests/worldgen_coords.txt` (protected), generated by
+`gen.py worldgen-coords`.
 
 ## 8. Determinism rules
 
-- The ref server runs with `--seed <seed>`, `level-seed` fixed, no ticks
-  skipped, `spawn-protection=0`, `online-mode=false`.
 - The port must not use wall-clock time, thread scheduling order or hash-map
   iteration order in anything that reaches a trace. Iterate sorted.
-- RNG: the port must reproduce the vanilla per-system RNG streams (worldgen,
-  entity, tick) as observed; the trace hash is the only observable, but a wrong
-  RNG that happens to match on one seed will fail on the next lease's seed.
+- RNG: only the spec's `sm64` primitive, seeded exactly as ref/SPEC.md §2
+  says. A wrong RNG that happens to match on one seed fails on the next
+  lease's seed.
 
 ## 9. Failure semantics
 

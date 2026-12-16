@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! rustcraft: a Rust port of Minecraft 1.16.5 single-player.
-//! The answer key is ref/HARNESS.md; the pinned vanilla data is ref/UPSTREAM.md.
+//! rustcraft: the Emberfall engine — an original deterministic voxel sandbox.
+//! The answer key is ref/SPEC.md; the harness is ref/HARNESS.md.
 
-pub mod proto;
-pub mod region;
-pub mod trace;
+pub mod sim;

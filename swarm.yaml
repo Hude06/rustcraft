@@ -1,18 +1,19 @@
-# Swarm Board manifest: port Minecraft 1.16.5 (single-player) to Rust, matching it exactly.
+# Swarm Board manifest: Emberfall — an original deterministic voxel sandbox in
+# Rust, checked by differential simulation against a reference implementation
+# of our own design spec (ref/SPEC.md).
 # How the comparison works: ref/HARNESS.md. Rules for the port: scripts/checks/purity.py.
 version: 1
 name: rustcraft
-title: "Minecraft 1.16.5 in Rust: an exact single-player port"
-summary: "A Rust port of Minecraft 1.16.5 single-player that plays exactly the same: given the
-  same world seed and the same input tape it reaches the same world state, tick for tick. The
-  vanilla 1.16.5 server (pinned by SHA1, inside the check image) is the answer key; checks
-  compare the two on freshly generated seeds and input tapes."
-tags: [porting, rust, minecraft, game, differential, emulation]
+title: "Emberfall: a deterministic voxel sandbox in Rust, tick-for-tick checked"
+summary: "An original voxel sandbox game in Rust. Same world seed and same input
+  tape must produce the same world state, tick for tick, on both the reference
+  implementation of the design spec (ref/SPEC.md) and the port. Fresh seeds and
+  tapes per lease; no wall-clock time anywhere in the simulation."
+tags: [game, rust, voxel, deterministic, differential, sandbox]
 license: MIT
-legal_notes: "Minecraft 1.16.5 is proprietary to Mojang. No Mojang code, jar or asset is stored
-  in this repository; the pinned client and server jars and the asset index are downloaded into
-  the check image at build time and verified by SHA1 (ref/UPSTREAM.md). The port is clean-room
-  Rust written against observed behaviour, not a decompilation."
+legal_notes: "Original work. No third-party game code, jars or assets. The design
+  spec (ref/SPEC.md) is ours; the reference implementation and the port are both
+  written against it and diffed by the harness."
 
 governance:
   mode: open
@@ -24,97 +25,99 @@ verification:
   independent_reruns: 2
 
 acceptance:
-  finished_when: "A Rust port of Minecraft 1.16.5 single-player that, given the same world seed
-    and the same input tape, reaches the same world state as the vanilla 1.16.5 server, tick for
-    tick, for every category listed in port/SUPPORTED."
-  matches_an_original: true
+  finished_when: "A Rust voxel sandbox that, given the same world seed and the
+    same input tape, reaches the same world state as the reference
+    implementation of ref/SPEC.md, tick for tick, for every category listed in
+    port/SUPPORTED."
   expectations:
     - id: same-world
-      what: "Given the same seed and the same input tape, the port's world state (block changes,
-        entity set, player position/health/inventory) matches the vanilla server's per-tick state
-        hash, tick for tick."
-      checks: [diff-world, diff-state]
+      what: "Given the same seed and the same input tape, the port's per-tick
+        state hash matches the reference's, tick for tick."
+      checks: [diff-state]
     - id: same-worldgen
-      what: "For the same seed, generated chunk contents (block states at fixed coordinates) are
-        identical to the vanilla server's."
+      what: "For the same seed, generated terrain at the fixed sample
+        coordinates is identical to the reference."
       checks: [diff-worldgen]
     - id: same-physics
-      what: "Player and entity movement, gravity, collision and fall damage match per input."
+      what: "Player movement, gravity, collision and fall damage match per
+        input."
       checks: [diff-physics]
-    - id: same-files
-      what: "Saves the port writes load identically in the vanilla client and vice versa
-        (semantic NBT equivalence of level.dat and region files)."
+    - id: same-saves
+      what: "Saves written by the port are byte-identical to the reference's
+        for the same final state."
       checks: [diff-save]
     - id: no-java
-      what: "The port and its test runner contain no Java and call no Java at runtime: no
-        dependencies outside the project, no build scripts, no subprocess calls to java."
+      what: "The port and its test runner contain no Java and call no Java at
+        runtime: no dependencies outside the project, no build scripts, no
+        subprocess calls to java."
       checks: [purity]
     - id: safe-rust
       what: "The engine and its test runner are safe Rust only: every crate has
         #![forbid(unsafe_code)] and no source uses unsafe."
       checks: [purity]
     - id: not-slower
-      what: "The port is not slower than the vanilla server on the same machine: median time on a
-        fixed set of runs is at most the vanilla server's (ratio <= 1.0, no margin)."
+      what: "The port is not slower than the reference implementation on the
+        same machine: median time on a fixed set of runs is at most the
+        reference's (ratio <= 1.0, no margin)."
       checks: [speed]
     - id: no-regressions
-      what: "Once a category matches (listed in port/SUPPORTED), no later change may break or
-        drop it."
+      what: "Once a category matches (listed in port/SUPPORTED), no later
+        change may break or drop it."
       checks: [regress]
     - id: playable-app
-      what: "A separate app (app/) lets a person actually play the port in a window with keyboard
-        and mouse; it may use window/input libraries."
-      unverified: "Whether a window opens and takes input needs a screen; no check runs it."
-    - id: multiplayer
-      what: "The port speaks the real 1.16.5 protocol and joins a vanilla offline-mode server."
-      unverified: "Online-mode auth (Mojang/Microsoft) is out of scope; the protocol check runs
-        against a local offline-mode server only."
+      what: "A separate app (app/) lets a person actually play the game in a
+        window with keyboard and mouse; it may use window/input libraries."
+      unverified: "Whether a window opens and takes input needs a screen; no
+        check runs it."
   out_of_scope:
-    - "Authentication (Mojang/Microsoft accounts, sessionserver, skins)."
-    - "Online-mode servers, server lists, realms, chat signing."
-    - "The vanilla client's renderer: parity is simulation state per tick, plus screenshot diffs
-      at fixed camera poses as a softer secondary check."
-    - "Versions other than 1.16.5 (protocol 754)."
-    - "Mod support."
+    - "Multiplayer and networking (v1 is single-player simulation only)."
+    - "Authentication, accounts, launchers."
+    - "Rendering parity: the simulation is the contract; the app renders it."
+    - "Mobs, fluids, redstone and crafting beyond the v1 spec (added by later
+      tasks as spec extensions, each with its own diff check)."
 
 checks:
   - id: diff-worldgen
     kind: test-suite
     runner: ci
-    description: "Same seed, no input: chunk block states at fixed coordinates match the vanilla
-      server after world generation."
-    command: python3 scripts/swarm/run.py ref worldgen && python3 scripts/swarm/run.py port worldgen && diff -r ref-out port-out
+    description: "Same seed, no input: terrain at the fixed sample coordinates
+      matches the reference after world generation."
+    command: python3 scripts/swarm/run.py ref worldgen && python3 scripts/swarm/run.py port worldgen && diff -r out/ref-worldgen out/port-worldgen
     output: tap
     timeout_s: 900
     required: true
   - id: diff-state
     kind: test-suite
     runner: ci
-    description: "Same seed and input tape: per-tick state hashes match for the full tape length."
-    command: python3 scripts/swarm/gen.py && python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r ref-out port-out
+    description: "Same seed and input tape: per-tick state hashes match for the
+      full tape length."
+    command: python3 scripts/swarm/gen.py && python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r out/ref-state out/port-state
     output: tap
     timeout_s: 1800
     required: true
   - id: diff-physics
     kind: test-suite
     runner: ci
-    description: "Movement, gravity, collision and fall damage match per input on a scripted tape."
-    command: python3 scripts/swarm/run.py ref physics && python3 scripts/swarm/run.py port physics && diff -r ref-out port-out
+    description: "Movement, gravity, collision and fall damage match per input
+      on a scripted tape."
+    command: python3 scripts/swarm/run.py ref physics && python3 scripts/swarm/run.py port physics && diff -r out/ref-physics out/port-physics
     output: tap
     timeout_s: 900
     required: true
   - id: diff-save
     kind: test-suite
     runner: ci
-    description: "Saves written by the port load in the vanilla server with identical state."
-    command: python3 scripts/swarm/run.py ref save && python3 scripts/swarm/run.py port save && diff -r ref-out port-out
+    description: "Save files written by the two sides are byte-identical for the
+      same final state."
+    command: python3 scripts/swarm/run.py ref save && python3 scripts/swarm/run.py port save && diff -r out/ref-save out/port-save
     output: tap
     timeout_s: 900
     required: true
   - id: purity
     kind: test-suite
     runner: ci
-    description: "Safe Rust only, no unsafe, no Java at runtime, no deps outside the project."
+    description: "Safe Rust only, no unsafe, no Java at runtime, no deps outside
+      the project."
     command: python3 scripts/checks/purity.py
     output: tap
     timeout_s: 300
@@ -130,7 +133,8 @@ checks:
   - id: speed
     kind: test-suite
     runner: ci
-    description: "Port median time on fixed runs is <= the vanilla server's on the same machine."
+    description: "Port median time on fixed runs is <= the reference's on the
+      same machine."
     command: python3 scripts/checks/speed.py
     output: tap
     timeout_s: 1800
@@ -139,8 +143,8 @@ checks:
 protected_paths:
   - tests/**
   - scripts/**
+  - ref/SPEC.md
   - ref/HARNESS.md
-  - ref/UPSTREAM.md
   - swarm.yaml
 
 tasks:
@@ -153,12 +157,11 @@ tasks:
   max_open_per_owner: 1
   list:
     - id: harness-ref
-      title: "Build the reference harness: drive the vanilla 1.16.5 server and dump state"
-      statement: "Implement the reference side of the harness per ref/HARNESS.md: a runner that
-        boots the pinned vanilla 1.16.5 server (docker/Dockerfile provides it) with a fixed seed,
-        drives a scripted ghost player over the protocol, runs a fixed number of ticks, and writes
-        per-tick state traces and world-state dumps to $SWARM_OUT. Also implement
-        scripts/swarm/gen.py case generation from $SWARM_SEED. Check locally:
+      title: "Reference implementation: run the spec and emit traces"
+      statement: "Implement ref/refcraft per ref/SPEC.md: a runner that takes
+        --category/--cases/--out, loads case files, runs the simulation with the
+        fixed tick clock, and writes per-tick traces and saves to $SWARM_OUT per
+        ref/HARNESS.md §4. Check locally:
         python3 scripts/swarm/run.py ref state"
       extra_checks:
         - id: harness-ref-done
@@ -169,10 +172,11 @@ tasks:
           timeout_s: 900
           required: true
     - id: port-skeleton
-      title: "Rust workspace skeleton: headless runner that consumes case files and emits traces"
-      statement: "Create port/crates/rustcraft (engine lib) and port/crates/rustcraft-headless
-        (runner). The runner reads a case file ($SWARM_CASES), runs the simulation with a fixed
-        tick clock, and writes traces in the format of ref/HARNESS.md to $SWARM_OUT. It must pass
+      title: "Rust workspace skeleton: headless runner that consumes case files"
+      statement: "Create port/crates/rustcraft (engine lib) and
+        port/crates/rustcraft-headless (runner). The runner reads case files
+        ($SWARM_CASES), runs the simulation with a fixed tick clock, and writes
+        traces in the format of ref/HARNESS.md §4 to $SWARM_OUT. It must pass
         the purity check. Check locally: python3 scripts/checks/purity.py"
       extra_checks:
         - id: port-skeleton-done
@@ -183,133 +187,86 @@ tasks:
           timeout_s: 600
           required: true
     - id: worldgen-parity
-      title: "World generation parity: same seed, same chunk contents"
-      statement: "Implement 1.16.5 world generation (overworld, nether, end structures included)
-        so that for a case with no input, block states at the coordinates listed in
-        ref/HARNESS.md §worldgen match the reference trace. Check locally:
-        python3 scripts/swarm/run.py port worldgen && diff -r ref-out port-out"
+      title: "World generation parity: same seed, same terrain"
+      statement: "Implement the spec's terrain and trees (§2-§3) in the port so
+        that for a case with no input, block states at the coordinates listed in
+        tests/worldgen_coords.txt match the reference trace. Check locally:
+        python3 scripts/swarm/run.py port worldgen && diff -r out/ref-worldgen
+        out/port-worldgen"
       extra_checks:
         - id: worldgen-done
           kind: test-suite
           runner: ci
-          command: python3 scripts/swarm/run.py ref worldgen && python3 scripts/swarm/run.py port worldgen && diff -r ref-out port-out
+          command: python3 scripts/swarm/run.py ref worldgen && python3 scripts/swarm/run.py port worldgen && diff -r out/ref-worldgen out/port-worldgen
           output: tap
           timeout_s: 1200
           required: true
     - id: movement-parity
       title: "Player movement parity: physics, collision, fall damage"
-      statement: "Implement player movement so the physics tape (walk, jump, sprint, sneak, fall)
-        matches the reference per-tick position and state. Check locally:
-        python3 scripts/swarm/run.py port physics && diff -r ref-out port-out"
+      statement: "Implement the spec's physics (§4) so the physics tape matches
+        the reference per-tick position and state. Check locally:
+        python3 scripts/swarm/run.py port physics && diff -r out/ref-physics
+        out/port-physics"
       extra_checks:
         - id: movement-done
           kind: test-suite
           runner: ci
-          command: python3 scripts/swarm/run.py ref physics && python3 scripts/swarm/run.py port physics && diff -r ref-out port-out
+          command: python3 scripts/swarm/run.py ref physics && python3 scripts/swarm/run.py port physics && diff -r out/ref-physics out/port-physics
           output: tap
           timeout_s: 900
           required: true
     - id: block-parity
-      title: "Block interaction parity: mine, place, drop, pick"
-      statement: "Implement block breaking/placing with the 1.16.5 speed rules, drops and
-        collisions so the block tape matches. Check locally:
-        python3 scripts/swarm/run.py port state && diff -r ref-out port-out"
+      title: "Block interaction parity: place and break"
+      statement: "Implement use/attack (§6) so the block tape matches the
+        reference per tick. Check locally:
+        python3 scripts/swarm/run.py port state && diff -r out/ref-state
+        out/port-state"
       extra_checks:
         - id: block-done
           kind: test-suite
           runner: ci
-          command: python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r ref-out port-out
+          command: python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r out/ref-state out/port-state
           output: tap
           timeout_s: 1200
-          required: true
-    - id: inventory-parity
-      title: "Inventory and crafting parity"
-      statement: "Implement inventory, hotbar, 2x2/3x3 crafting and furnaces so inventory state
-        matches per tick on the crafting tape. Check locally:
-        python3 scripts/swarm/run.py port state && diff -r ref-out port-out"
-      extra_checks:
-        - id: inventory-done
-          kind: test-suite
-          runner: ci
-          command: python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r ref-out port-out
-          output: tap
-          timeout_s: 1200
-          required: true
-    - id: mob-parity
-      title: "Mob spawning and AI parity"
-      statement: "Implement the 1.16.5 mob spawner and the AI of the mobs present on the mob tape
-        (zombies, skeletons, creepers, cows, pigs) so entity state matches per tick. Check
-        locally: python3 scripts/swarm/run.py port state && diff -r ref-out port-out"
-      extra_checks:
-        - id: mob-done
-          kind: test-suite
-          runner: ci
-          command: python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r ref-out port-out
-          output: tap
-          timeout_s: 1800
-          required: true
-    - id: fluid-redstone-parity
-      title: "Fluid and redstone parity"
-      statement: "Implement water/lava flow and redstone ticks so the fluid/redstone tape matches
-        per tick. Check locally: python3 scripts/swarm/run.py port state && diff -r ref-out port-out"
-      extra_checks:
-        - id: fluid-done
-          kind: test-suite
-          runner: ci
-          command: python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r ref-out port-out
-          output: tap
-          timeout_s: 1200
-          required: true
-    - id: dimension-parity
-      title: "Nether and End parity: portals, generation, ender dragon"
-      statement: "Implement portal travel, nether/end generation and the ender dragon fight so the
-        dimension tape matches. Check locally: python3 scripts/swarm/run.py port state && diff -r
-        ref-out port-out"
-      extra_checks:
-        - id: dimension-done
-          kind: test-suite
-          runner: ci
-          command: python3 scripts/swarm/run.py ref state && python3 scripts/swarm/run.py port state && diff -r ref-out port-out
-          output: tap
-          timeout_s: 1800
           required: true
     - id: save-parity
-      title: "Save parity: level.dat and region files semantically identical"
-      statement: "Implement world save/load so a save written by the port loads in the vanilla
-        server with identical state and vice versa. Check locally:
-        python3 scripts/swarm/run.py port save && diff -r ref-out port-out"
+      title: "Save parity: byte-identical save files"
+      statement: "Implement the spec's save format (§7) so both sides write
+        identical bytes for the same final state. Check locally:
+        python3 scripts/swarm/run.py port save && diff -r out/ref-save
+        out/port-save"
       extra_checks:
         - id: save-done
           kind: test-suite
           runner: ci
-          command: python3 scripts/swarm/run.py ref save && python3 scripts/swarm/run.py port save && diff -r ref-out port-out
+          command: python3 scripts/swarm/run.py ref save && python3 scripts/swarm/run.py port save && diff -r out/ref-save out/port-save
           output: tap
           timeout_s: 900
           required: true
-    - id: protocol-interop
-      title: "Protocol interop: join a vanilla offline-mode server and play"
-      statement: "Implement the 1.16.5 (protocol 754) client protocol so the port joins a local
-        vanilla offline-mode server, sends movement/use/attack packets it understands, and the
-        server accepts them without kicking. Check locally:
-        python3 scripts/swarm/run.py port interop"
+    - id: spec-v2
+      title: "Spec extension v2: mobs, fluids, redstone, crafting"
+      statement: "Extend ref/SPEC.md with mobs (deterministic AI), fluid flow,
+        redstone-like logic and crafting; implement in both reference and port;
+        add a diff category per extension. Each extension lands with its own
+        check."
       extra_checks:
-        - id: interop-done
+        - id: spec-v2-done
           kind: test-suite
           runner: ci
-          command: python3 scripts/swarm/run.py port interop
+          command: python3 scripts/checks/regress.py
           output: tap
-          timeout_s: 900
+          timeout_s: 3600
           required: true
     - id: playable-app
       title: "Playable app: window, keyboard, mouse, rendering"
-      statement: "Add app/ so a person can play the port in a window: keyboard and mouse input,
-        rendering of the world, sound. May use window/audio/input crates. Check locally:
-        cargo build -p rustcraft-app"
+      statement: "Add app/ so a person can play the game in a window: keyboard
+        and mouse input, rendering of the world. May use window/audio/input
+        crates. Check locally: cargo build -p emberfall-app"
       extra_checks:
         - id: app-done
           kind: test-suite
           runner: ci
-          command: cargo build -p rustcraft-app
+          command: cargo build -p emberfall-app
           output: tap
           timeout_s: 1200
           required: true

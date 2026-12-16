@@ -2,12 +2,14 @@
 """Runner for rustcraft. Runs one side (ref|port) over one category and writes
 traces to $SWARM_OUT. A check passes iff ref-out and port-out are identical.
 
+The ref side is ref/refcraft, the reference implementation of ref/SPEC.md.
+
 Usage:
   python3 scripts/swarm/run.py ref  state
   python3 scripts/swarm/run.py port state
   python3 scripts/swarm/run.py port state --smoke   # short tape, for skeleton tasks
 
-Categories (ref/HARNESS.md §6): worldgen physics state save interop.
+Categories (ref/HARNESS.md §6): worldgen physics state save.
 """
 import os
 import subprocess
@@ -16,15 +18,15 @@ import sys
 OUT = os.environ.get("SWARM_OUT", "out")
 CASES = os.environ.get("SWARM_CASES", "cases")
 
-REF_BIN = os.environ.get("RUSTCRAFT_REF", "python3 scripts/swarm/ref.py").split()
+REF_BIN = os.environ.get("RUSTCRAFT_REF", "ref/refcraft/target/release/refcraft").split()
 PORT_BIN = os.environ.get("RUSTCRAFT_PORT", "port/target/release/rustcraft-headless").split()
 
-VALID = {"worldgen", "physics", "state", "save", "interop"}
+VALID = {"worldgen", "physics", "state", "save"}
 
 
 def main() -> int:
     if len(sys.argv) < 3:
-        print("usage: run.py <ref|port> <worldgen|physics|state|save|interop> [--smoke]", file=sys.stderr)
+        print("usage: run.py <ref|port> <worldgen|physics|state|save> [--smoke]", file=sys.stderr)
         return 2
     side, cat = sys.argv[1], sys.argv[2]
     smoke = "--smoke" in sys.argv

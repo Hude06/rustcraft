@@ -22,7 +22,7 @@ def median_time(binpath: str, cat: str) -> float:
 
 def main() -> int:
     print("TAP version 13\n1..1")
-    ref = median_time(os.environ.get("RUSTCRAFT_REF", "ref/target/release/rustcraft-ref"), "state")
+    ref = median_time(os.environ.get("RUSTCRAFT_REF", "ref/refcraft/target/release/refcraft"), "state")
     port = median_time(os.environ.get("RUSTCRAFT_PORT", "port/target/release/rustcraft-headless"), "state")
     ratio = port / ref
     if ratio <= 1.0:

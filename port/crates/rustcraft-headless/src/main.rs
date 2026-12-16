@@ -1,25 +1,20 @@
 #![forbid(unsafe_code)]
 
 //! rustcraft-headless: the port-side test runner.
-//! Reads case files from $SWARM_CASES, runs the simulation with a fixed tick
-//! clock, and writes traces per ref/HARNESS.md §4 to $SWARM_OUT.
+//! Reads case files from $SWARM_CASES, runs the Emberfall engine with a fixed
+//! tick clock, and writes traces per ref/HARNESS.md §4 to $SWARM_OUT.
 
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[derive(Debug, Clone)]
+use rustcraft::sim::{sha256, Engine, Input};
+
 struct Case {
-    seed: i64,
+    seed: u64,
     ticks: u64,
     inputs: Vec<Input>,
-}
-
-#[derive(Debug, Clone)]
-struct Input {
-    tick: u64,
-    op: String,
 }
 
 fn parse_args() -> Result<(String, PathBuf, PathBuf, bool), String> {
@@ -42,15 +37,15 @@ fn parse_args() -> Result<(String, PathBuf, PathBuf, bool), String> {
 }
 
 fn load_cases(dir: &PathBuf) -> Result<Vec<Case>, String> {
-    let mut cases = Vec::new();
-    let mut entries =
-        fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut paths: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
     paths.sort();
+    let mut cases = Vec::new();
     for p in paths {
-        if p.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
         let text = fs::read_to_string(&p).map_err(|e| format!("{e}"))?;
         for line in text.lines() {
             if line.trim().is_empty() {
@@ -58,22 +53,32 @@ fn load_cases(dir: &PathBuf) -> Result<Vec<Case>, String> {
             }
             let v: serde_json::Value =
                 serde_json::from_str(line).map_err(|e| format!("{}: {e}", p.display()))?;
-            cases.push(Case {
-                seed: v["seed"].as_i64().ok_or("case missing seed")?,
-                ticks: v["ticks"].as_u64().ok_or("case missing ticks")?,
-                inputs: v["inputs"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|i| {
-                                Some(Input {
-                                    tick: i["tick"].as_u64()?,
-                                    op: i["op"].as_str()?.to_string(),
-                                })
+            let inputs = v["inputs"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|i| {
+                            Some(Input {
+                                tick: i["tick"].as_u64()?,
+                                op: i["op"].as_str()?.to_string(),
+                                dx: i["dx"].as_f64().unwrap_or(0.0),
+                                dz: i["dz"].as_f64().unwrap_or(0.0),
+                                target: i["target"].as_object().map(|t| {
+                                    (
+                                        t["x"].as_i64().unwrap_or(0),
+                                        t["y"].as_i64().unwrap_or(0),
+                                        t["z"].as_i64().unwrap_or(0),
+                                    )
+                                }),
                             })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            cases.push(Case {
+                seed: v["seed"].as_i64().ok_or("case missing seed")? as u64,
+                ticks: v["ticks"].as_u64().ok_or("case missing ticks")?,
+                inputs,
             });
         }
     }
@@ -100,21 +105,51 @@ fn main() -> ExitCode {
         }
     };
     fs::create_dir_all(&out).ok();
-    let ticks = if smoke { 100 } else { u64::MAX };
-
-    // Task port-skeleton: run the simulation. For now emit the trace file
-    // structure so the harness pipeline is exercised end to end.
-    for (i, case) in cases.iter().enumerate() {
-        let n = case.ticks.min(ticks);
-        let path = out.join(format!("case{i}.trace"));
-        let mut buf = String::new();
-        for t in 0..n {
-            // Placeholder statehash/entityhash until the engine exists.
-            buf.push_str(&format!("T{t} 0000000000000000000000000000000000000000000000000000000000000000 none 0000000000000000000000000000000000000000000000000000000000000000 0,0,0,0,0,20,20,20\n"));
+    let ent = {
+        let d = sha256(b"");
+        let mut s = String::new();
+        for b in &d[..8] {
+            s.push_str(&format!("{:02x}", b));
         }
-        if fs::write(&path, buf).is_err() {
-            eprintln!("cannot write {}", path.display());
+        s
+    };
+    for (i, case) in cases.iter().enumerate() {
+        let mut eng = Engine::new(case.seed);
+        let n = if smoke {
+            100
+        } else if category == "worldgen" {
+            200
+        } else {
+            case.ticks
+        };
+        let mut trace = String::new();
+        for t in 0..n {
+            let tick_inputs: Vec<Input> =
+                case.inputs.iter().filter(|inp| inp.tick == t).cloned().collect();
+            eng.step(&tick_inputs);
+            trace.push_str(&format!(
+                "T{} {} {} {} {:.4},{:.4},{:.4},{:.2},{:.2},{:.1}\n",
+                t,
+                eng.state_hash(),
+                eng.tick_changes(),
+                ent,
+                eng.x(),
+                eng.y(),
+                eng.z(),
+                eng.yaw(),
+                eng.pitch(),
+                eng.health()
+            ));
+        }
+        if fs::write(out.join(format!("case{i}.trace")), trace).is_err() {
+            eprintln!("cannot write trace");
             return ExitCode::FAILURE;
+        }
+        if category == "save" {
+            fs::write(out.join(format!("case{i}.save")), eng.save()).ok();
+        }
+        if category == "worldgen" {
+            fs::write(out.join("worldgen.txt"), eng.worldgen_dump()).ok();
         }
     }
     eprintln!(

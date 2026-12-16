@@ -20,7 +20,13 @@ mod interact;
 mod sky;
 mod textures;
 
-const SEED: u64 = 1234;
+/// World seed. Override with the EMBERFALL_SEED env var (decimal).
+fn seed() -> u64 {
+    std::env::var("EMBERFALL_SEED")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(1234)
+}
 const TPS: f64 = 20.0;
 const FB_W: usize = 400;
 const FB_H: usize = 225;
@@ -61,7 +67,7 @@ struct App {
 impl App {
     fn new() -> App {
         App {
-            engine: Engine::new(SEED),
+            engine: Engine::new(seed()),
             cols: HashMap::new(),
             tick: 0,
             yaw: 0.0,
@@ -90,7 +96,7 @@ impl App {
         *self
             .cols
             .entry((x, z))
-            .or_insert_with(|| terrain_column(SEED, x, z))
+            .or_insert_with(|| terrain_column(seed(), x, z))
     }
 
     fn block(&mut self, x: i64, y: i64, z: i64) -> u16 {

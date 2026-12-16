@@ -28,8 +28,152 @@ fn seed() -> u64 {
         .unwrap_or(1234)
 }
 const TPS: f64 = 20.0;
-const FB_W: usize = 400;
-const FB_H: usize = 225;
+const FB_W: usize = 160;
+const FB_H: usize = 90;
+/// Half-width of the windowed terrain cache (columns each side of player).
+const WIN_R: i64 = 40;
+/// Raymarch step size and max steps (tuned for speed; larger step = fewer
+/// iterations, reach = STEP*MAX_STEPS).
+const STEP: f64 = 0.8;
+const MAX_STEPS: usize = 56;
+
+/// Immutable per-frame camera + world view, shared by render threads.
+struct Cam<'a> {
+    ex: f64,
+    ey: f64,
+    ez: f64,
+    fx: f64,
+    fy: f64,
+    fz: f64,
+    rx: f64,
+    rz: f64,
+    ux: f64,
+    uy: f64,
+    uz: f64,
+    tanf: f64,
+    aspect: f64,
+    target: Option<interact::Hit>,
+    ov: &'a HashMap<(i64, i64, i64), u16>,
+    win: &'a Vec<[u16; 128]>,
+    base: (i64, i64),
+}
+
+impl<'a> Cam<'a> {
+    #[inline]
+    fn block(&self, x: i64, y: i64, z: i64) -> u16 {
+        if y < 0 || y >= 128 {
+            return AIR;
+        }
+        if !self.ov.is_empty() {
+            if let Some(&id) = self.ov.get(&(x, y, z)) {
+                return id;
+            }
+        }
+        let dx = x - self.base.0;
+        let dz = z - self.base.1;
+        if dx.abs() <= WIN_R && dz.abs() <= WIN_R {
+            let s = (2 * WIN_R + 1) as usize;
+            self.win[(dz + WIN_R) as usize * s + (dx + WIN_R) as usize][y as usize]
+        } else {
+            terrain_column(seed(), x, z)[y as usize]
+        }
+    }
+
+    /// Trace one ray and write its colour into `out`.
+    #[inline]
+    fn trace_row(&self, py: usize, row: &mut [u32]) {
+        for px in 0..FB_W {
+            self.trace(px, py, row);
+        }
+    }
+
+    /// Trace one ray and write its colour into `out`.
+    #[inline]
+    fn trace(&self, px: usize, py: usize, out: &mut [u32]) {
+        let v = (1.0 - 2.0 * py as f64 / FB_H as f64) * self.tanf;
+        let u = (2.0 * px as f64 / FB_W as f64 - 1.0) * self.tanf * self.aspect;
+        let dx = self.fx + self.rx * u + self.ux * v;
+        let dy = self.fy + self.uy * v;
+        let dz = self.fz + self.rz * u + self.uz * v;
+        let (mut x, mut y, mut z) = (self.ex, self.ey, self.ez);
+        let mut hit = AIR;
+        let mut steps = 0usize;
+        let mut hx = 0i64;
+        let mut hy = 0i64;
+        let mut hz = 0i64;
+        while steps < MAX_STEPS {
+            let ix = x.floor() as i64;
+            let iy = y.floor() as i64;
+            let iz = z.floor() as i64;
+            if dy > 0.0 && iy > 96 {
+                break;
+            }
+            let b = self.block(ix, iy, iz);
+            if b != AIR {
+                hit = b;
+                hx = ix;
+                hy = iy;
+                hz = iz;
+                break;
+            }
+            x += dx * STEP;
+            y += dy * STEP;
+            z += dz * STEP;
+            steps += 1;
+        }
+        let c = if hit != AIR {
+            let lx = x - hx as f64;
+            let ly = y - hy as f64;
+            let lz = z - hz as f64;
+            let (ax, ay, az) = (dx.abs(), dy.abs(), dz.abs());
+            let (face, tu, tv) = if ay >= ax && ay >= az {
+                if dy < 0.0 {
+                    (0u8, lx, lz)
+                } else {
+                    (1u8, lx, lz)
+                }
+            } else if ax >= az {
+                if dx < 0.0 {
+                    (2u8, lz, ly)
+                } else {
+                    (3u8, lz, ly)
+                }
+            } else if dz < 0.0 {
+                (4u8, lx, ly)
+            } else {
+                (5u8, lx, ly)
+            };
+            let (mut r, mut g, mut b) = if steps > 40 {
+                textures::texel(hit, face, 8, 8)
+            } else {
+                textures::texel(hit, face, (tu * 16.0) as u32, (tv * 16.0) as u32)
+            };
+            let dist01 = (steps as f64 / MAX_STEPS as f64).clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = sky::apply_fog((r, g, b), dist01);
+            if let Some(t) = self.target {
+                if t.x == hx && t.y == hy && t.z == hz {
+                    r = ((r as f32 * 1.4 + 40.0) as u32).min(255) as u8;
+                    g = ((g as f32 * 1.4 + 40.0) as u32).min(255) as u8;
+                    b = ((b as f32 * 1.4 + 40.0) as u32).min(255) as u8;
+                }
+            }
+            (r, g, b)
+        } else if let Some((sr, sg, sb)) = sky::sun((dx, dy, dz), 0.9992) {
+            (sr, sg, sb)
+        } else {
+            let (mut sr, mut sg, mut sb) = sky::sky_color(dy);
+            if let Some(g) = sky::sun_glow((dx, dy, dz), 0.93) {
+                let k = g * 0.55;
+                sr = (sr as f64 + (255.0 - sr as f64) * k) as u8;
+                sg = (sg as f64 + (244.0 - sg as f64) * k) as u8;
+                sb = (sb as f64 + (214.0 - sb as f64) * k) as u8;
+            }
+            (sr, sg, sb)
+        };
+        out[px] = 0xFF00_0000 | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | (c.2 as u32);
+    }
+}
+
 const FOV: f64 = 1.1;
 const EYE: f64 = 1.62;
 /// Max block-reach for destroy/place.
@@ -40,7 +184,13 @@ const PHEIGHT: f64 = 1.8;
 
 struct App {
     engine: Engine,
-    cols: HashMap<(i64, i64), [u16; 128]>,
+    /// Player edits that override terrain (x,y,z -> block id).
+    overrides: HashMap<(i64, i64, i64), u16>,
+    /// Windowed terrain cache: (2*WIN_R+1)^2 columns centred on the player's
+    /// column, refilled only when the player crosses a column boundary. This
+    /// removes a HashMap lookup from the per-step raymarch hot path.
+    win: Vec<[u16; 128]>,
+    win_base: (i64, i64),
     tick: u64,
     yaw: f64,
     pitch: f64,
@@ -62,13 +212,18 @@ struct App {
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Window>>,
     surf_w: u32,
     surf_h: u32,
+    /// FPS measurement (frame count and time of last sample).
+    fps_frames: u32,
+    fps_t: Instant,
 }
 
 impl App {
     fn new() -> App {
         App {
             engine: Engine::new(seed()),
-            cols: HashMap::new(),
+            overrides: HashMap::new(),
+            win: vec![[0u16; 128]; ((2 * WIN_R + 1) * (2 * WIN_R + 1)) as usize],
+            win_base: (i64::MIN, i64::MIN),
             tick: 0,
             yaw: 0.0,
             pitch: 0.0,
@@ -85,6 +240,8 @@ impl App {
             surface: None,
             surf_w: 0,
             surf_h: 0,
+            fps_frames: 0,
+            fps_t: Instant::now(),
         }
     }
 
@@ -92,18 +249,42 @@ impl App {
         self.surface.as_ref().map(|s| s.window())
     }
 
-    fn column(&mut self, x: i64, z: i64) -> [u16; 128] {
-        *self
-            .cols
-            .entry((x, z))
-            .or_insert_with(|| terrain_column(seed(), x, z))
+    /// Refill the windowed terrain cache centred on (cx,cz) if needed.
+    fn ensure_window(&mut self, cx: i64, cz: i64) {
+        if self.win_base == (cx, cz) {
+            return;
+        }
+        let s = (2 * WIN_R + 1) as usize;
+        for j in 0..s {
+            for i in 0..s {
+                let x = cx - WIN_R + i as i64;
+                let z = cz - WIN_R + j as i64;
+                self.win[j * s + i] = terrain_column(seed(), x, z);
+            }
+        }
+        self.win_base = (cx, cz);
     }
 
-    fn block(&mut self, x: i64, y: i64, z: i64) -> u16 {
+    /// Read a block: overrides first, then the window cache, then terrain.
+    fn block(&self, x: i64, y: i64, z: i64) -> u16 {
         if y < 0 || y >= 128 {
             return AIR;
         }
-        self.column(x, z)[y as usize]
+        if !self.overrides.is_empty() {
+            if let Some(&id) = self.overrides.get(&(x, y, z)) {
+                return id;
+            }
+        }
+        let cx = self.win_base.0;
+        let cz = self.win_base.1;
+        let dx = x - cx;
+        let dz = z - cz;
+        if dx.abs() <= WIN_R && dz.abs() <= WIN_R {
+            let s = (2 * WIN_R + 1) as usize;
+            self.win[(dz + WIN_R) as usize * s + (dx + WIN_R) as usize][y as usize]
+        } else {
+            terrain_column(seed(), x, z)[y as usize]
+        }
     }
 
     /// Write a block into the render mirror (the engine gets the same change
@@ -112,9 +293,7 @@ impl App {
         if y < 0 || y >= 128 {
             return;
         }
-        let mut c = self.column(x, z);
-        c[y as usize] = id;
-        self.cols.insert((x, z), c);
+        self.overrides.insert((x, y, z), id);
     }
 
     /// View direction (unit) from yaw/pitch.
@@ -128,7 +307,7 @@ impl App {
     }
 
     /// DDA raycast from the eye for block targeting.
-    fn target(&mut self) -> Option<interact::Hit> {
+    fn target(&self) -> Option<interact::Hit> {
         let (dx, dy, dz) = self.view_dir();
         let ex = self.engine.x();
         let ey = self.engine.y() + EYE;
@@ -260,91 +439,33 @@ impl App {
         let tanf = (FOV * 0.5).tan();
         // Targeted block for the highlight (computed once per frame).
         let target = self.target();
+        // Keep the terrain window centred on the player this frame.
+        self.ensure_window(ex.floor() as i64, ez.floor() as i64);
 
-        for py in 0..FB_H {
-            let v = (1.0 - 2.0 * py as f64 / FB_H as f64) * tanf;
-            for px in 0..FB_W {
-                let u = (2.0 * px as f64 / FB_W as f64 - 1.0) * tanf * aspect;
-                let dx = fx + rx * u + ux * v;
-                let dy = fy + uy * v;
-                let dz = fz + rz * u + uz * v;
-                let (mut x, mut y, mut z) = (ex, ey, ez);
-                let mut hit = AIR;
-                let mut steps = 0;
-                let mut hx = 0i64;
-                let mut hy = 0i64;
-                let mut hz = 0i64;
-                while steps < 160 {
-                    let ix = x.floor() as i64;
-                    let iy = y.floor() as i64;
-                    let iz = z.floor() as i64;
-                    let b = self.block(ix, iy, iz);
-                    if b != AIR {
-                        hit = b;
-                        hx = ix;
-                        hy = iy;
-                        hz = iz;
-                        break;
+        let cam = Cam {
+            ex, ey, ez, fx, fy, fz, rx, rz, ux, uy, uz, tanf, aspect, target,
+            ov: &self.overrides,
+            win: &self.win,
+            base: self.win_base,
+        };
+        // Parallel render: split rows across cores.
+        let n = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(4)
+            .min(8);
+        let chunk = FB_H.div_ceil(n);
+        let mut rows: Vec<&mut [u32]> = self.fb.chunks_mut(FB_W).collect();
+        let camref = &cam;
+        std::thread::scope(|s| {
+            for (i, group) in rows.chunks_mut(chunk).enumerate() {
+                let py0 = i * chunk;
+                s.spawn(move || {
+                    for (k, row) in group.iter_mut().enumerate() {
+                        camref.trace_row(py0 + k, row);
                     }
-                    x += dx * 0.25;
-                    y += dy * 0.25;
-                    z += dz * 0.25;
-                    steps += 1;
-                }
-                let c = if hit != AIR {
-                    // Local coords within the hit block, in 0..1.
-                    let lx = x - hx as f64;
-                    let ly = y - hy as f64;
-                    let lz = z - hz as f64;
-                    // Pick the face from the dominant ray axis.
-                    let (ax, ay, az) = (dx.abs(), dy.abs(), dz.abs());
-                    let (face, tu, tv) = if ay >= ax && ay >= az {
-                        if dy < 0.0 {
-                            (0u8, lx, lz)
-                        } else {
-                            (1u8, lx, lz)
-                        }
-                    } else if ax >= az {
-                        if dx < 0.0 {
-                            (2u8, lz, ly)
-                        } else {
-                            (3u8, lz, ly)
-                        }
-                    } else if dz < 0.0 {
-                        (4u8, lx, ly)
-                    } else {
-                        (5u8, lx, ly)
-                    };
-                    let (r, g, b) =
-                        textures::texel(hit, face, (tu * 16.0) as u32, (tv * 16.0) as u32);
-                    let dist01 = (steps as f64 / 160.0).clamp(0.0, 1.0);
-                    let (mut r, mut g, mut b) = sky::apply_fog((r, g, b), dist01);
-                    // Brighten the targeted block so it reads as selected.
-                    if let Some(t) = target {
-                        if t.x == hx && t.y == hy && t.z == hz {
-                            r = ((r as f32 * 1.4 + 40.0) as u32).min(255) as u8;
-                            g = ((g as f32 * 1.4 + 40.0) as u32).min(255) as u8;
-                            b = ((b as f32 * 1.4 + 40.0) as u32).min(255) as u8;
-                        }
-                    }
-                    (r, g, b)
-                } else if let Some((sr, sg, sb)) = sky::sun((dx, dy, dz), 0.9992) {
-                    (sr, sg, sb)
-                } else {
-                    // Sky with a soft warm halo around the sun disc.
-                    let (mut sr, mut sg, mut sb) = sky::sky_color(dy);
-                    if let Some(g) = sky::sun_glow((dx, dy, dz), 0.93) {
-                        let k = g * 0.55;
-                        sr = (sr as f64 + (255.0 - sr as f64) * k) as u8;
-                        sg = (sg as f64 + (244.0 - sg as f64) * k) as u8;
-                        sb = (sb as f64 + (214.0 - sb as f64) * k) as u8;
-                    }
-                    (sr, sg, sb)
-                };
-                self.fb[py * FB_W + px] =
-                    0xFF00_0000 | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | (c.2 as u32);
+                });
             }
-        }
+        });
         let cx = FB_W / 2;
         let cyy = FB_H / 2;
         for d in 0..9usize {
@@ -511,8 +632,26 @@ impl ApplicationHandler for App {
                     self.acc -= step_dt;
                     guard += 1;
                 }
+                let t0 = Instant::now();
                 self.render();
+                let t1 = Instant::now();
                 self.present();
+                let t2 = Instant::now();
+                // FPS readout when EMBERFALL_FPS is set.
+                self.fps_frames += 1;
+                if std::env::var_os("EMBERFALL_FPS").is_some() {
+                    let el = self.fps_t.elapsed().as_secs_f64();
+                    if el >= 1.0 {
+                        eprintln!(
+                            "fps: {:.1} render: {:.2}ms present: {:.2}ms",
+                            self.fps_frames as f64 / el,
+                            (t1 - t0).as_secs_f64() * 1e3,
+                            (t2 - t1).as_secs_f64() * 1e3
+                        );
+                        self.fps_frames = 0;
+                        self.fps_t = Instant::now();
+                    }
+                }
                 if let Some(w) = self.window() {
                     w.request_redraw();
                 }

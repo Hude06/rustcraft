@@ -105,7 +105,7 @@ pub fn bevel(u: u32, v: u32) -> f64 {
 /// Return the RGB texel for `block` on `face` at integer coords `u`,`v`
 /// (each expected in `0..TEX`). Out-of-range coords wrap. Pure and total:
 /// always returns three in-range bytes.
-pub fn texel(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
+pub fn texel_raw(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
     let u = u % TEX as u32;
     let v = v % TEX as u32;
     let shade = face_shade(face) * bevel(u, v);
@@ -218,6 +218,36 @@ pub fn texel(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
     g *= shade;
     b *= shade;
     (clamp255(r), clamp255(g), clamp255(b))
+}
+
+/// Cached 16×16 atlas per (block, face). Built once on first use so the
+/// renderer's per-pixel path is an O(1) array read instead of recomputing
+/// noise/mottle/bevel for every pixel.
+static TABLES: [std::sync::OnceLock<[(u8, u8, u8); TN]>; 16 * 6] =
+    [const { std::sync::OnceLock::new() }; 16 * 6];
+
+const TN: usize = (TEX as usize) * (TEX as usize);
+
+fn atlas(block: u16, face: u8) -> &'static [(u8, u8, u8); TN] {
+    let idx = (block as usize) * 6 + (face as usize);
+    TABLES[idx].get_or_init(|| {
+        let mut a = [(0u8, 0u8, 0u8); TN];
+        for v in 0..TEX {
+            for u in 0..TEX {
+                a[v as usize * TEX as usize + u as usize] =
+                    texel_raw(block, face, u as u32, v as u32);
+            }
+        }
+        a
+    })
+}
+
+/// Return the RGB texel for `block` on `face` at integer coords `u`,`v`
+/// (each in `0..TEX`; out-of-range wraps). O(1) lookup into a cached atlas.
+pub fn texel(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
+    let u = (u % TEX as u32) as usize;
+    let v = (v % TEX as u32) as usize;
+    atlas(block, face)[v * TEX as usize + u]
 }
 
 #[cfg(test)]

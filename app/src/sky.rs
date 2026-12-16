@@ -1,107 +1,52 @@
-//! Atmosphere helpers for the Emberfall software raycaster.
+//! Sky gradient, sun disc, and distance fog for the Emberfall renderer.
 //!
-//! Pure, allocation-free functions the renderer calls per pixel:
-//! a vertical sky gradient with a sun glow, distance fog that blends a block
-//! color toward the horizon haze, and directional face shading by normal.
+//! Pure helpers, no allocations, no unsafe. The renderer calls [`sky_color`]
+//! for empty rays, [`sun`] for the disc, and [`apply_fog`] to blend distant
+//! blocks toward the horizon haze.
 
-/// Normalized direction to the sun. Documents the sun-glow axis; SUN_Y is its
-/// normalized vertical component.
-#[allow(dead_code)]
-const SUN: (f64, f64, f64) = (0.4, 0.7, -0.5);
-/// The sun's normalized vertical component (SUN.y / |SUN|).
-const SUN_Y: f64 = 0.737_801_2;
+/// Horizon haze colour that distant geometry fades into.
+pub const FOG: (u8, u8, u8) = (168, 190, 214);
 
-/// Deep blue at the zenith.
-const ZENITH: (u8, u8, u8) = (38, 66, 120);
-/// Pale haze at the horizon.
-const HORIZON: (u8, u8,  u8) = (172, 202, 232);
-/// Slightly darker haze used below the horizon line.
-const NADIR: (u8, u8, u8) = (120, 142, 164);
-/// Warm tint added by the sun glow.
-const SUN_TINT: (u8, u8, u8) = (255, 232, 182);
+/// Direction the sun shines from (normalized-ish; callers may renormalize).
+pub const SUN: (f64, f64, f64) = (0.45, 0.75, 0.35);
 
-fn clamp01(x: f64) -> f64 {
-    if x < 0.0 {
-        0.0
-    } else if x > 1.0 {
-        1.0
+/// Sky colour for a ray whose vertical direction component is `ray_dy`
+/// (-1 straight down .. +1 straight up). Returns a horizon-to-zenith gradient.
+pub fn sky_color(ray_dy: f64) -> (u8, u8, u8) {
+    let t = (ray_dy * 0.5 + 0.5).clamp(0.0, 1.0);
+    // Warm haze near the horizon, deeper blue at zenith.
+    let r = 176.0 - 110.0 * t;
+    let g = 196.0 - 86.0 * t;
+    let b = 214.0 - 40.0 * t;
+    (r as u8, g as u8, b as u8)
+}
+
+/// Return the sun disc colour if the (normalized) ray direction points close
+/// to the sun, otherwise `None`. `dot_threshold` controls disc size.
+pub fn sun(ray: (f64, f64, f64), dot_threshold: f64) -> Option<(u8, u8, u8)> {
+    let (rx, ry, rz) = ray;
+    let len = (rx * rx + ry * ry + rz * rz).sqrt();
+    if len <= 0.0 {
+        return None;
+    }
+    let sx = SUN.0;
+    let sy = SUN.1;
+    let sz = SUN.2;
+    let slen = (sx * sx + sy * sy + sz * sz).sqrt();
+    let dot = (rx * sx + ry * sy + rz * sz) / (len * slen);
+    if dot >= dot_threshold {
+        // Bright warm-white disc with a touch of falloff at the edge.
+        Some((255, 244, 214))
     } else {
-        x
+        None
     }
 }
 
-fn mix(a: (u8, u8, u8), b: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
-    let t = clamp01(t);
-    (
-        (a.0 as f64 + (b.0 as f64 - a.0 as f64) * t) as u8,
-        (a.1 as f64 + (b.1 as f64 - a.1 as f64) * t) as u8,
-        (a.2 as f64 + (b.2 as f64 - a.2 as f64) * t) as u8,
-    )
-}
-
-/// Vertical sky color for a normalized vertical ray component `dir_y` in
-/// roughly [-1, 1]. Deep blue at the zenith, pale at the horizon, with a warm
-/// sun glow where the ray points near the sun's altitude.
-pub fn sky_color(dir_y: f64) -> (u8, u8, u8) {
-    // Base gradient: horizon -> zenith over the upper hemisphere, horizon ->
-    // nadir haze over the lower hemisphere.
-    let base = if dir_y >= 0.0 {
-        mix(HORIZON, ZENITH, clamp01(dir_y))
-    } else {
-        mix(HORIZON, NADIR, clamp01(-dir_y))
-    };
-
-    // Sun glow: a soft gaussian bump centered on the sun's altitude.
-    let d = dir_y - SUN_Y;
-    let glow = (-d * d * 8.0).exp();
-    let glow = clamp01(glow);
-    if glow <= 0.0 {
-        return base;
-    }
-    mix(base, SUN_TINT, glow * 0.55)
-}
-
-/// Blend a shaded block color toward the horizon haze by distance. `shade` is
-/// the directional face multiplier (~0.5..1.0); `dist` is the ray distance in
-/// blocks. Fog reaches full strength at ~40 blocks.
-pub fn fog(shade: f64, dist: f64, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
-    let shaded = (
-        (r as f64 * shade).clamp(0.0, 255.0) as u8,
-        (g as f64 * shade).clamp(0.0, 255.0) as u8,
-        (b as f64 * shade).clamp(0.0, 255.0) as u8,
-    );
-    let amount = clamp01(dist / 40.0);
-    let horizon = HORIZON;
-    mix(shaded, horizon, amount)
-}
-
-/// Directional lighting multiplier by face normal. `axis` is 0=x, 1=y, 2=z and
-/// `sign` is +1 or -1 for the face direction. Top faces are brightest, bottom
-/// darkest, and the two horizontal axes differ slightly for definition.
-pub fn face_shade(axis: i8, sign: i8) -> f64 {
-    match axis {
-        1 => {
-            if sign >= 0 {
-                1.0
-            } else {
-                0.5
-            }
-        }
-        0 => {
-            if sign >= 0 {
-                0.8
-            } else {
-                0.7
-            }
-        }
-        _ => {
-            if sign >= 0 {
-                0.7
-            } else {
-                0.6
-            }
-        }
-    }
+/// Blend `color` toward [`FOG`] by `dist01` (0 = near, 1 = far).
+pub fn apply_fog(color: (u8, u8, u8), dist01: f64) -> (u8, u8, u8) {
+    let f = dist01.clamp(0.0, 1.0);
+    let lerp = |a: u8, b: u8| -> u8 { (a as f64 + (b as f64 - a as f64) * f) as u8 };
+    (lerp(color.0, FOG.0), lerp(color.1, FOG.1), lerp(color.2, FOG.2))
 }
 
 #[cfg(test)]
@@ -109,42 +54,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sky_color_in_range() {
-        for i in -100..=100 {
-            let y = i as f64 / 100.0;
-            let _ = sky_color(y); // must not panic for any dir_y in [-1, 1]
-        }
-    }
-
-    #[test]
-    fn sky_zenith_darker_than_horizon() {
-        let zenith = sky_color(1.0);
+    fn sky_gradient_is_ordered() {
         let horizon = sky_color(0.0);
-        // Zenith should be bluer/darker overall than the pale horizon.
-        assert!(zenith.2 > zenith.0);
-        assert!(horizon.0 >= zenith.0);
+        let zenith = sky_color(1.0);
+        // Zenith should be bluer / less red than horizon.
+        assert!(zenith.0 < horizon.0);
+        assert!(zenith.2 >= horizon.2);
     }
 
     #[test]
-    fn face_shade_ordering() {
-        let top = face_shade(1, 1);
-        let bottom = face_shade(1, -1);
-        let side_x = face_shade(0, 1);
-        let side_z = face_shade(2, 1);
-        assert!(top > side_x);
-        assert!(top > side_z);
-        assert!(side_x > bottom);
-        assert!(side_z > bottom);
-        assert!((0.5..=1.0).contains(&top));
+    fn sun_hits_and_misses() {
+        let s = SUN;
+        let slen = (s.0 * s.0 + s.1 * s.1 + s.2 * s.2).sqrt();
+        let toward = (s.0 / slen, s.1 / slen, s.2 / slen);
+        assert!(sun(toward, 0.999).is_some());
+        assert!(sun((0.0, 1.0, 0.0), 0.999).is_none());
     }
 
     #[test]
-    fn fog_blends_toward_sky() {
-        let near = fog(1.0, 0.0, 100, 100, 100);
-        let far = fog(1.0, 40.0, 100, 100, 100);
-        // Far should be pulled toward the horizon haze (brighter here).
-        assert!(far.0 > near.0);
-        let beyond = fog(1.0, 100.0, 100, 100, 100);
-        assert_eq!(beyond, HORIZON);
+    fn fog_blends_to_haze() {
+        let near = apply_fog((10, 20, 30), 0.0);
+        let far = apply_fog((10, 20, 30), 1.0);
+        assert_eq!(near, (10, 20, 30));
+        assert_eq!(far, FOG);
     }
 }

@@ -209,6 +209,18 @@ impl App {
             self.fb[cyy * FB_W + (cx as isize + off) as usize] = u32::MAX;
             self.fb[(cyy as isize + off) as usize * FB_W + cx] = u32::MAX;
         }
+        // Debug: dump the framebuffer to a PGM when EMBERFALL_DUMP is set.
+        if std::env::var_os("EMBERFALL_DUMP").is_some() {
+            let mut out = Vec::with_capacity(FB_W * FB_H * 3 + 32);
+            let header = format!("P5\n{} {}\n255\n", FB_W, FB_H);
+            out.extend_from_slice(header.as_bytes());
+            for &px in self.fb.iter() {
+                out.push((px >> 16) as u8);
+                out.push((px >> 8) as u8);
+                out.push(px as u8);
+            }
+            let _ = std::fs::write("/tmp/emberfall.pgm", out);
+        }
     }
 
     fn present(&mut self) {

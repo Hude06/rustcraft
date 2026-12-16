@@ -277,20 +277,33 @@ class Ref:
                 break
             if p[0] == 0x00:  # disconnect
                 raise RuntimeError("kicked at login: %r" % p)
+        # settle: let the server finish its login burst before we send
+        time.sleep(1.0)
+        p = self.world.player
+        # settings: locale, viewDistance i8, chatFlags varint, chatColors, skinParts, mainHand
+        self.conn.send(wvarint(0x05) + wstring("en_US") + b"\x04" + wvarint(0)
+                       + b"\x00" + b"\x01" + wvarint(0))
+        # position_look at spawn so the server has our authoritative position
+        self.conn.send(wvarint(0x13) + struct.pack(">dddff", p["x"], p["y"], p["z"],
+                                                   p["yaw"], p["pitch"]) + b"\x01")
 
-    # -- play phase packet handling
+    # -- play phase packet handling (ids per minecraft-data pc/1.16 protocol)
+    # Stray or truncated packets are ignored rather than crashing the run.
     def handle(self, p):
         pid = p[0]
         pos = 1
         w = self.world
-        if pid == 0x1F:  # keep alive (kid is i64, fixed)
+        need = {0x4E: 17, 0x35: 34, 0x02: 30, 0x49: 9}.get(pid, 0)
+        if need and len(p) < need:
+            return
+        if pid == 0x20:  # keep alive (i64)
             kid = struct.unpack_from(">q", p, pos)[0]
             self.conn.send(wvarint(0x10) + struct.pack(">q", kid))
-        elif pid == 0x4E:  # update time -> tick boundary
-            age, pos = rvarint(p, pos)
-            t, pos = rvarint(p, pos)
+        elif pid == 0x4E:  # update time: age i64, time i64 -> tick boundary
+            age = struct.unpack_from(">q", p, pos)[0]
+            t = struct.unpack_from(">q", p, pos + 8)[0]
             w.time = t
-        elif pid == 0x0B:  # block change: position bitfield (x26 z26 y12) + state varint
+        elif pid == 0x0B:  # block change: position bitfield + state varint
             v = struct.unpack_from(">q", p, pos)[0]
             pos += 8
             x = v >> 38
@@ -301,21 +314,18 @@ class Ref:
             if y >= 1 << 11: y -= 1 << 12
             b, pos = rvarint(p, pos)
             w.blocks[(x, y, z)] = b
-        elif pid == 0x3B:  # multi block change
-            cc = struct.unpack_from(">q", p, pos)[0]
+        elif pid == 0x0F:  # multi block change: chunkX i32, chunkZ i32, records
+            cx = struct.unpack_from(">i", p, pos)[0]
+            cz = struct.unpack_from(">i", p, pos + 4)[0]
             pos += 8
-            cx = cc >> 42
-            cz = (cc >> 20) & 0x3FFFFFF
-            cy = cc & 0xFFFFF
-            if cx >= 1 << 21: cx -= 1 << 22
-            if cz >= 1 << 21: cz -= 1 << 22
             n, pos = rvarint(p, pos)
             for _ in range(n):
-                v, pos = rvarint(p, pos)
-                x = (v >> 38) + cx * 16
-                z = ((v >> 12) & 0x3FFFFFF) + cz * 16
-                y = (v & 0xFFF) + cy * 16
-                w.blocks[(x, y, z)] = 1
+                hp = p[pos]; pos += 1
+                y = p[pos]; pos += 1
+                b, pos = rvarint(p, pos)
+                x = (hp & 0xF) + cx * 16
+                z = (hp >> 4) + cz * 16
+                w.blocks[(x, y, z)] = b
         elif pid == 0x02:  # spawn entity living
             eid, pos = rvarint(p, pos)
             _, pos = ruuid(p, pos)
@@ -327,33 +337,33 @@ class Ref:
             pitch, pos = struct.unpack_from(">b", p, pos)[0], pos + 1
             w.entities[eid] = {"type": typ, "x": x, "y": y, "z": z,
                                "yaw": yaw, "pitch": pitch, "health": 20.0}
-        elif pid == 0x36:  # entity destroy
+        elif pid == 0x37:  # entity destroy
             n, pos = rvarint(p, pos)
             for _ in range(n):
                 eid, pos = rvarint(p, pos)
                 w.entities.pop(eid, None)
-        elif pid == 0x56:  # entity teleport
+        elif pid == 0x56:  # entity teleport: x,y,z f64, yaw i8, pitch i8, onGround
             eid, pos = rvarint(p, pos)
             x, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             y, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             z, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             if eid in w.entities:
                 w.entities[eid].update(x=x, y=y, z=z)
-        elif pid == 0x34:  # position (our authoritative pos)
+        elif pid == 0x35:  # position: x,y,z f64, yaw,pitch f32, flags, teleportId
             x, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             y, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             z, pos = struct.unpack_from(">d", p, pos)[0], pos + 8
             yaw, pos = struct.unpack_from(">f", p, pos)[0], pos + 4
             pitch, pos = struct.unpack_from(">f", p, pos)[0], pos + 4
             w.player.update(x=x, y=y, z=z, yaw=yaw, pitch=pitch)
-        elif pid == 0x49:  # update health
+        elif pid == 0x49:  # update health: f32, food varint, saturation f32
             h, pos = struct.unpack_from(">f", p, pos)[0], pos + 4
             f, pos = rvarint(p, pos)
             w.player.update(health=h, food=f)
-        elif pid == 0x19:  # kick
+        elif pid == 0x1A:  # kick
             msg, pos = rstring(p, pos)
             self.kick = msg
-        elif pid == 0x24:  # login (play)
+        elif pid == 0x25:  # login (play)
             eid, pos = struct.unpack_from(">i", p, pos)[0], pos + 4
 
     def send_inputs(self, tick):
@@ -364,10 +374,10 @@ class Ref:
                     self.world.player["x"] + inp.get("dx", 0) * 0.1,
                     self.world.player["y"],
                     self.world.player["z"] + inp.get("dz", 0) * 0.1,
-                    0.0, 0.0) + b"\x01")
+                    self.world.player["yaw"], self.world.player["pitch"], ) + b"\x01")
             elif op == "look":
                 self.conn.send(wvarint(0x14) + struct.pack(">ff",
-                    inp["yaw"], inp["pitch"]))
+                    inp["yaw"], inp["pitch"]) + b"\x01")
             elif op == "jump":
                 self.conn.send(wvarint(0x15) + struct.pack(">b", 1))
             elif op == "use":
@@ -377,7 +387,7 @@ class Ref:
                 self.conn.send(wvarint(0x2E) + b"\x00" + struct.pack(">Q", pv & 0xFFFFFFFFFFFFFFFF)
                                + wvarint(face) + struct.pack(">fff", 0.5, 0.5, 0.5) + b"\x00")
             elif op == "attack":
-                self.conn.send(wvarint(0x2C) + struct.pack(">b", 0))
+                self.conn.send(wvarint(0x2B) + struct.pack(">b", 0))
             elif op == "drop":
                 # window click: windowId u8, slot i16, button i8, action i16,
                 # mode i8, item slot (empty: id -1, count 0, no nbt)
@@ -401,14 +411,14 @@ class Ref:
             except EOFError:
                 break
             self.handle(p)
-            if p[0] == 0x4E:  # time update = tick boundary
-                self.send_inputs(self.tick)
+            if p[0] == 0x4E:  # time update: world time is the tick boundary
+                self.send_inputs(self.world.time)
                 h = self.world.hash_state()
                 trace.write("T%d %s 0 %s %.4f,%.4f,%.4f\n" % (
-                    self.tick, h, "0",
+                    self.world.time, h, "0",
                     self.world.player["x"], self.world.player["y"],
                     self.world.player["z"]))
-                self.tick += 1
+                self.tick = self.world.time
         trace.close()
         if self.kick:
             print("kicked: %s" % self.kick, file=sys.stderr)

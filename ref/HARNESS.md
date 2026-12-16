@@ -49,7 +49,10 @@ no two leases test the same world.
 
 ## 4. Traces
 
-One line per tick, identical format on both sides:
+Trace points are world-time boundaries: the vanilla server sends its Time
+Update packet every 20 ticks, at world times 1, 19, 39, 59, ... (t ≡ 19 mod 20,
+plus the first update at t=1). The port side must emit trace lines at exactly
+those world times. One line per trace point, identical format on both sides:
 
 ```
 T<tick> <statehash> <blockchanges> <entityhash> <player>

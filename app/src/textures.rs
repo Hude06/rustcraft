@@ -6,8 +6,9 @@
 //! (AIR=0 .. WIRE=9); the integrator passes those same u16 ids into [`texel`].
 //!
 //! Every texel is produced by a deterministic integer hash of
-//! `(block, face, u, v)` plus a small per-block pattern, so there are no
-//! allocations, no tables, and no unsafe.
+//! `(block, face, u, v)` plus small per-block patterns (fine grain, low
+//! frequency mottling, face-specific variants), so there are no allocations,
+//! no tables, and no unsafe.
 
 /// Texture edge length in texels.
 pub const TEX: u16 = 16;
@@ -34,6 +35,13 @@ pub fn face_of(normal_axis: i8, normal_sign: i8) -> u8 {
     }
 }
 
+/// True for blocks whose texture reads as translucent (leaves, water).
+/// The renderer may use this to skip or soften hard edges; `texel` already
+/// bakes the translucent look into the colours themselves.
+pub fn is_translucent(block: u16) -> bool {
+    block == LEAF || block == WATER
+}
+
 /// Deterministic 32-bit hash. Mixes three u32 inputs into a well-scrambled u32.
 fn hash3(a: u32, b: u32, c: u32) -> u32 {
     let mut h = 0x9e37_79b9u32
@@ -53,19 +61,45 @@ fn noise(block: u16, face: u8, u: u32, v: u32) -> f64 {
     (hash3(block as u32, face as u32, (u * 31 + v) * 131) >> 8) as f64 / 0x00ff_ffff as f64
 }
 
+/// Low-frequency mottling in `0.0 ..= 1.0`: large soft patches that break up
+/// flat faces without looking like per-texel noise. Quantises to 4x4 cells.
+fn mottle(block: u16, u: u32, v: u32) -> f64 {
+    (hash3(block as u32, 0x51ed_270b, (u / 4) * 17 + (v / 4) * 29) >> 8) as f64
+        / 0x00ff_ffff as f64
+}
+
 /// Clamp a float into 0..=255 and cast to u8.
 fn clamp255(x: f64) -> u8 {
     (x.clamp(0.0, 255.0)) as u8
 }
 
-/// Slightly darken a face that is not the top (face 0) for a cheap sense of
-/// direction. Top stays full-bright, bottom is darkest.
-fn face_shade(face: u8) -> f64 {
+/// Directional face brightness: tops full-bright, bottoms darkest, and the
+/// two side-axis pairs deliberately differ so boxes read as lit from one
+/// side rather than uniformly grey.
+pub fn face_shade(face: u8) -> f64 {
     match face {
-        0 => 1.0,
-        1 => 0.72,
-        _ => 0.86,
+        0 => 1.0,  // top
+        1 => 0.66, // bottom
+        2 | 4 => 0.78, // one side axis (darker)
+        _ => 0.88, // other side axis (lighter)
     }
+}
+
+/// Cheap ambient-occlusion-style edge darkening: texels near the texture
+/// border are slightly darker, giving every face a bevelled, seated-in-the-
+/// world look without needing neighbour solidity data. Returns 0..=1.
+pub fn bevel(u: u32, v: u32) -> f64 {
+    let edge = |x: u32| -> f64 {
+        let d = x.min(TEX as u32 - 1 - x); // 0 at border, grows inward
+        if d == 0 {
+            0.82
+        } else if d == 1 {
+            0.93
+        } else {
+            1.0
+        }
+    };
+    edge(u) * edge(v)
 }
 
 /// Return the RGB texel for `block` on `face` at integer coords `u`,`v`
@@ -74,63 +108,98 @@ fn face_shade(face: u8) -> f64 {
 pub fn texel(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
     let u = u % TEX as u32;
     let v = v % TEX as u32;
-    let shade = face_shade(face);
-    let n = noise(block, face, u, v); // 0..1
+    let shade = face_shade(face) * bevel(u, v);
+    let n = noise(block, face, u, v); // fine grain, 0..1
     let n2 = noise(block, face ^ 0x55, u, v); // second independent channel
+    let m = mottle(block, u, v); // low-frequency patchiness, 0..1
+    let side = face >= 2; // not top, not bottom
 
     let (mut r, mut g, mut b) = match block {
         TURF => {
-            // Grass: layered greens with darker speckles and a few bright blades.
-            let base = 0.55 + 0.45 * n;
-            let speck = if n2 > 0.82 { 0.7 } else { 1.0 };
-            (
-                70.0 * base * speck,
-                (120.0 + 40.0 * n) * speck,
-                55.0 * base * speck,
-            )
+            if side {
+                // Sides: ember loam with a grass fringe over the top rows.
+                let fringe = v <= 2 || (v == 3 && n > 0.45);
+                if fringe {
+                    let base = 0.55 + 0.45 * n;
+                    (70.0 * base, (118.0 + 38.0 * m) * base, 55.0 * base)
+                } else {
+                    let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m);
+                    (112.0 * base, 84.0 * base, 58.0 * base)
+                }
+            } else if face == 1 {
+                // Bottom: plain dirt.
+                let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m);
+                (112.0 * base, 84.0 * base, 58.0 * base)
+            } else {
+                // Top: layered greens, darker speckles, bright blades, soft
+                // mottling so large lawns are not uniform.
+                let base = 0.55 + 0.45 * n;
+                let speck = if n2 > 0.82 { 0.7 } else { 1.0 };
+                let patch = 0.88 + 0.24 * m;
+                (
+                    70.0 * base * speck * patch,
+                    (120.0 + 40.0 * n) * speck * patch,
+                    55.0 * base * speck * patch,
+                )
+            }
         }
         LOAM => {
-            // Dirt: warm browns, granular.
-            let base = 0.6 + 0.4 * n;
+            // Dirt: warm browns, granular, with occasional pale pebbles.
+            let pebble = if n2 > 0.9 { 1.25 } else { 1.0 };
+            let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m) * pebble;
             (112.0 * base, 84.0 * base, 58.0 * base)
         }
         ROCK => {
-            // Stone: grey with darker crack lines where the hash is low.
+            // Stone: grey with darker crack lines and soft patchiness.
             let crack = if n < 0.18 { 0.6 } else { 1.0 };
-            let base = (0.62 + 0.38 * n) * crack;
+            let base = (0.62 + 0.38 * n) * crack * (0.85 + 0.3 * m);
             (112.0 * base, 112.0 * base, 118.0 * base)
         }
         CORE => {
-            // Ember core: deep orange with bright glowing veins.
+            // Ember core: deep orange with bright glowing veins and hot spots.
             let vein = if n2 > 0.78 { 1.0 } else { 0.0 };
+            let hot = if m > 0.8 && n > 0.6 { 0.35 } else { 0.0 };
             let base = 0.6 + 0.4 * n;
             (
-                150.0 * base + 105.0 * vein,
-                70.0 * base + 90.0 * vein,
+                150.0 * base + 105.0 * vein + 60.0 * hot,
+                70.0 * base + 90.0 * vein + 35.0 * hot,
                 30.0 * base + 20.0 * vein,
             )
         }
         BARK => {
-            // Bark: brown with strong vertical grain (varies mostly with u).
-            let grain = noise(block, face, u, 0) * 0.6 + n * 0.4;
-            let base = 0.55 + 0.45 * grain;
-            (96.0 * base, 68.0 * base, 44.0 * base)
+            if face == 0 || face == 1 {
+                // Top/bottom: growth rings around the trunk centre.
+                let cx = u as f64 - 7.5;
+                let cy = v as f64 - 7.5;
+                let ring = ((cx * cx + cy * cy).sqrt() * 1.1 + n * 1.5).sin();
+                let base = 0.6 + 0.25 * ring + 0.15 * n;
+                (110.0 * base, 82.0 * base, 54.0 * base)
+            } else {
+                // Sides: strong vertical grain, darker fissures.
+                let grain = noise(block, face, u, 0) * 0.6 + n * 0.4;
+                let fissure = if grain < 0.3 { 0.7 } else { 1.0 };
+                let base = (0.55 + 0.45 * grain) * fissure * (0.88 + 0.24 * m);
+                (96.0 * base, 68.0 * base, 44.0 * base)
+            }
         }
         LEAF => {
-            // Leaves: greens with darker holes where the hash is very low.
+            // Leaves: translucent-look greens — brighter, airier, with darker
+            // holes where the hash is very low.
             let hole = if n < 0.14 { 0.55 } else { 1.0 };
-            let base = (0.6 + 0.4 * n) * hole;
+            let glow = 0.9 + 0.25 * m;
+            let base = (0.6 + 0.4 * n) * hole * glow;
             (58.0 * base, (140.0 + 40.0 * n2) * base, 78.0 * base)
         }
         MOSS => {
             // Moss: bright saturated green, soft mottling.
-            let base = 0.65 + 0.35 * n;
+            let base = (0.65 + 0.35 * n) * (0.85 + 0.3 * m);
             (95.0 * base, 190.0 * base, 105.0 * base)
         }
         WATER => {
-            // Water: blues with horizontal ripples driven by v.
+            // Water: translucent blues with horizontal ripples and slow sheen.
             let ripple = 0.5 + 0.5 * ((v as f64) * 0.9 + n * 2.0).sin();
-            let base = 0.6 + 0.4 * ripple;
+            let sheen = 0.9 + 0.2 * m;
+            let base = (0.6 + 0.4 * ripple) * sheen;
             (40.0 * base, (95.0 + 35.0 * n) * base, 190.0 * base)
         }
         WIRE => {
@@ -199,6 +268,7 @@ mod tests {
     #[test]
     fn deterministic() {
         assert_eq!(texel(BARK, 2, 7, 9), texel(BARK, 2, 7, 9));
+        assert_eq!(texel(WATER, 3, 1, 12), texel(WATER, 3, 1, 12));
     }
 
     #[test]
@@ -206,5 +276,44 @@ mod tests {
         assert_eq!(face_of(1, 1), 0);
         assert_eq!(face_of(-1, -1), 1);
         assert!((2..6).contains(&face_of(0, 1)));
+    }
+
+    #[test]
+    fn face_shades_are_distinct() {
+        // Top brightest, bottom darkest, and the two side axes differ.
+        assert!(face_shade(0) > face_shade(2));
+        assert!(face_shade(2) > face_shade(1));
+        assert_ne!(face_shade(2), face_shade(3));
+    }
+
+    #[test]
+    fn bevel_darkens_edges_only() {
+        assert!(bevel(0, 8) < 1.0);
+        assert!(bevel(8, 8) == 1.0);
+        assert!(bevel(3, 12) == 1.0);
+    }
+
+    #[test]
+    fn turf_sides_have_grass_fringe() {
+        // Top rows of a turf side are grassy (green-dominant), lower rows dirt.
+        let top = texel(TURF, 2, 8, 0);
+        let bottom = texel(TURF, 2, 8, 12);
+        assert!(top.1 > top.0, "fringe row should be green-dominant");
+        assert!(bottom.0 > bottom.2, "dirt row should be red-dominant");
+    }
+
+    #[test]
+    fn bark_top_has_rings() {
+        // Ring pattern: centre and edge of the top face should differ.
+        let centre = texel(BARK, 0, 8, 8);
+        let edge = texel(BARK, 0, 0, 8);
+        assert_ne!(centre, edge);
+    }
+
+    #[test]
+    fn translucent_flag() {
+        assert!(is_translucent(LEAF));
+        assert!(is_translucent(WATER));
+        assert!(!is_translucent(ROCK));
     }
 }

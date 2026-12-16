@@ -137,6 +137,23 @@ class Conn:
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
 
+    def _peek_varint(self, pos):
+        """Read a varint from buf at pos without consuming. Returns (val, end) or (None, pos) if incomplete."""
+        val = 0
+        shift = 0
+        i = pos
+        while True:
+            if i >= len(self.buf):
+                return None, pos
+            b = self.buf[i]
+            i += 1
+            val |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                return val, i
+            shift += 7
+            if shift > 35:
+                return None, pos
+
     def recv_packet(self):
         n = self.read_varint()
         if not self.compressed:
@@ -221,6 +238,7 @@ class Ref:
     # -- server boot
     def boot(self, seed):
         self.dir = tempfile.mkdtemp(prefix="rustcraft-ref-")
+        os.makedirs(os.path.join(self.dir, "logs"), exist_ok=True)
         with open(os.path.join(self.dir, "eula.txt"), "w") as f:
             f.write("eula=true\n")
         props = {
@@ -277,15 +295,6 @@ class Ref:
                 break
             if p[0] == 0x00:  # disconnect
                 raise RuntimeError("kicked at login: %r" % p)
-        # settle: let the server finish its login burst before we send
-        time.sleep(1.0)
-        p = self.world.player
-        # settings: locale, viewDistance i8, chatFlags varint, chatColors, skinParts, mainHand
-        self.conn.send(wvarint(0x05) + wstring("en_US") + b"\x04" + wvarint(0)
-                       + b"\x00" + b"\x01" + wvarint(0))
-        # position_look at spawn so the server has our authoritative position
-        self.conn.send(wvarint(0x13) + struct.pack(">dddff", p["x"], p["y"], p["z"],
-                                                   p["yaw"], p["pitch"]) + b"\x01")
 
     # -- play phase packet handling (ids per minecraft-data pc/1.16 protocol)
     # Stray or truncated packets are ignored rather than crashing the run.

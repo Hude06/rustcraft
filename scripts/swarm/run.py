@@ -21,12 +21,12 @@ CASES = os.environ.get("SWARM_CASES", "cases")
 REF_BIN = os.environ.get("RUSTCRAFT_REF", "ref/refcraft/target/release/refcraft").split()
 PORT_BIN = os.environ.get("RUSTCRAFT_PORT", "port/target/release/rustcraft-headless").split()
 
-VALID = {"worldgen", "physics", "state", "save"}
+VALID = {"worldgen", "physics", "state", "save", "mobs", "fluids", "redstone", "craft"}
 
 
 def main() -> int:
     if len(sys.argv) < 3:
-        print("usage: run.py <ref|port> <worldgen|physics|state|save> [--smoke]", file=sys.stderr)
+        print("usage: run.py <ref|port> <worldgen|physics|state|save|mobs|fluids|redstone|craft> [--smoke]", file=sys.stderr)
         return 2
     side, cat = sys.argv[1], sys.argv[2]
     smoke = "--smoke" in sys.argv

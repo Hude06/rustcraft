@@ -93,26 +93,36 @@ Per tick t, after the step:
 - blocks: every non-air block with |x| <= 16 and |z| <= 16, sorted by
   (x, y, z), as `x,y,z,id;`
 - player: `x,y,z,yaw,pitch,health` quantised %.4f,%.4f,%.4f,%.2f,%.2f,%.1f
+- wires: `wires=N;` where N = powered emberwires with |x| <= 16 (§11)
+- inventory: `inv=S;` where S is the sorted `id:count` list joined by `;`,
+  or `-` when empty (§12)
 - time: `time=t;`
 - statehash = sha256 of the concatenation, first 16 hex chars.
-- entityhash = sha256("") first 16 hex chars (v1 has no entities).
+- entityhash = sha256 over the sorted crawler dump (§9), first 16 hex chars;
+  `sha256("")` prefix when there are no mobs.
 - blockchanges: sorted `x,y,z,id` of blocks changed this tick, or `none`.
 
-Trace line: `T<tick> <statehash> <blockchanges> <entityhash> <player>`.
+Trace line: `T<tick> <statehash> <blockchanges> <entityhash> <player>` where
+`<player>` is `x,y,z,yaw,pitch,health,inv` (inv per above, `-` when empty).
 
 ## 6. Input tape ops (v1)
 
 - `move` {dx, dz}: sets desired horizontal direction for this tick.
 - `jump`: jump flag for this tick.
 - `use` {x,y,z}: place glowmoss (7) at the target if air.
-- `attack` {x,y,z}: set the target block to air.
+- `attack` {x,y,z}: set the target block to air and add its id to the
+  inventory (§12).
+- `water` {x,y,z}: place glowwater (8) at the target, level 8 (§10).
+- `spark` {x,y,z}: place embercore (4) at the target (§11).
+- `craft` {recipe}: craft recipe `recipe` from the inventory (§12).
 - `look`, `drop`, `sneak`, `chat`: recorded, no effect in v1.
 
 ## 7. Save format
 
 `EFSAV1` magic, then u64 LE tick, then f64 LE x,y,z,yaw,pitch,health, then
 u32 LE count of block changes and that many (i32 LE x, i32 LE y, i32 LE z,
-u16 LE id) sorted. Two sides with identical final state write identical
+u16 LE id) sorted, then u32 LE inventory count and that many (u16 LE id,
+u32 LE count) sorted. Two sides with identical final state write identical
 bytes; diff-save compares the files byte-for-byte.
 
 ## 8. Categories
@@ -122,3 +132,59 @@ bytes; diff-save compares the files byte-for-byte.
 - `physics`: movement tape; per-tick player state.
 - `state`: full tape, full per-tick trace comparison.
 - `save`: run the tape, compare save bytes.
+- `mobs`: seed, zero input, 300 ticks; per-tick entity hash and player state.
+- `fluids`: water tape, 200 ticks; per-tick block changes and state hash.
+- `redstone`: spark tape, 150 ticks; powered-wire count in the state hash.
+- `craft`: gather-and-craft tape, 300 ticks; inventory in the trace.
+## 9. Mobs — ember crawlers
+
+Two crawlers spawn deterministically from the seed. For `i` in 0..2:
+`v = sm64(seed ^ 0x4D0B5000 ^ i).1`; x = -8 + v%17, z = -8 + (v>>17)%17,
+y = height(x,z)+1; position (x+0.5, y, z+0.5), yaw 0, health 10.
+
+A crawler is an AABB of width 0.6 and height 0.9. Per tick, after the player
+step and before fluids/redstone are observed, each crawler (sorted by id):
+
+1. vy -= 0.08, clamp vy >= -3.92.
+2. Direction from yaw: dx = sin(yaw) * 0.06, dz = cos(yaw) * 0.06 (radians).
+3. Move x by dx; if blocked, yaw = (yaw + 90) % 360.
+4. Move y by vy; if blocked downward, vy = 0, grounded.
+5. Move z by dz; if blocked, yaw = (yaw + 90) % 360.
+6. Contact: if the player is within 1.0 (squared distance in x/z) and |dy| < 2,
+   player health -= 1, floored at 0.
+
+Entity dump for the entity hash: sorted by id, `id;x,y,z;yaw;health;` with
+%.4f,%.4f,%.4f,%.1f,%.1f.
+
+## 10. Fluids — glowwater
+
+Block id 8, glowwater. Not solid. Placed by the `water` op at level 8 (a level
+map keyed by coordinate; default 8).
+
+Per tick, after the player step: collect every water cell in loaded columns
+with |x|,|z| <= 24, sorted by (y descending, x, z). From that snapshot, for
+each cell: if the cell below is air, the cell below becomes water at the same
+level; else if level > 1, each horizontal neighbour that is air becomes water
+at level-1. Apply all placements together (a cell already watered this tick is
+not watered again).
+
+## 11. Redstone — emberwire
+
+Block id 9, emberwire. Placed by nothing in v1 tapes except worldgen-free
+tests; powered by adjacency. An emberwire is powered if it is orthogonally
+adjacent to an embercore (4), or adjacent to a powered emberwire (fixed point,
+computed per tick over loaded columns within radius 24). The state hash
+includes `wires=N` (powered wires with |x| <= 16).
+
+## 12. Crafting and inventory
+
+Inventory: a map of block id -> count, starting empty. `attack` adds the
+broken block's id to the inventory. `craft {recipe}` consumes the ingredients
+and adds the product iff every ingredient is present:
+
+- recipe 0: 2 emberbark + 1 glowmoss -> 1 glowleaf
+- recipe 1: 3 deeprock -> 1 embercore
+- recipe 2: 2 ashen turf + 1 ember loam -> 1 emberbark
+
+The inventory appears in the state hash (`inv=`), the trace player field and
+the save format (§5, §7).

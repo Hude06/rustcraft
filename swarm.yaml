@@ -46,6 +46,18 @@ acceptance:
       what: "Saves written by the port are byte-identical to the reference's
         for the same final state."
       checks: [diff-save]
+    - id: same-mobs
+      what: "Ember crawler AI and the entity hash match the reference per tick."
+      checks: [diff-mobs]
+    - id: same-fluids
+      what: "Glowwater flow matches the reference per tick."
+      checks: [diff-fluids]
+    - id: same-redstone
+      what: "Emberwire power propagation matches the reference per tick."
+      checks: [diff-redstone]
+    - id: same-craft
+      what: "Gather-and-craft inventory matches the reference per tick."
+      checks: [diff-craft]
     - id: no-java
       what: "The port and its test runner contain no Java and call no Java at
         runtime: no dependencies outside the project, no build scripts, no
@@ -110,6 +122,38 @@ checks:
     description: "Save files written by the two sides are byte-identical for the
       same final state."
     command: python3 scripts/swarm/run.py ref save && python3 scripts/swarm/run.py port save && diff -r out/ref-save out/port-save
+    output: tap
+    timeout_s: 900
+    required: true
+  - id: diff-mobs
+    kind: test-suite
+    runner: ci
+    description: "Ember crawler AI and entity hash match per tick."
+    command: python3 scripts/swarm/run.py ref mobs && python3 scripts/swarm/run.py port mobs && diff -r out/ref-mobs out/port-mobs
+    output: tap
+    timeout_s: 900
+    required: true
+  - id: diff-fluids
+    kind: test-suite
+    runner: ci
+    description: "Glowwater flow matches per tick."
+    command: python3 scripts/swarm/run.py ref fluids && python3 scripts/swarm/run.py port fluids && diff -r out/ref-fluids out/port-fluids
+    output: tap
+    timeout_s: 900
+    required: true
+  - id: diff-redstone
+    kind: test-suite
+    runner: ci
+    description: "Emberwire power propagation matches per tick."
+    command: python3 scripts/swarm/run.py ref redstone && python3 scripts/swarm/run.py port redstone && diff -r out/ref-redstone out/port-redstone
+    output: tap
+    timeout_s: 900
+    required: true
+  - id: diff-craft
+    kind: test-suite
+    runner: ci
+    description: "Gather-and-craft inventory matches per tick."
+    command: python3 scripts/swarm/run.py ref craft && python3 scripts/swarm/run.py port craft && diff -r out/ref-craft out/port-craft
     output: tap
     timeout_s: 900
     required: true
@@ -245,10 +289,11 @@ tasks:
           required: true
     - id: spec-v2
       title: "Spec extension v2: mobs, fluids, redstone, crafting"
-      statement: "Extend ref/SPEC.md with mobs (deterministic AI), fluid flow,
-        redstone-like logic and crafting; implement in both reference and port;
-        add a diff category per extension. Each extension lands with its own
-        check."
+      statement: "Extend ref/SPEC.md with mobs (deterministic AI, §9), fluid
+        flow (§10), emberwire logic (§11) and crafting/inventory (§12);
+        implement in both reference and port; add a diff category per
+        extension (mobs, fluids, redstone, craft). Each extension lands with
+        its own check."
       extra_checks:
         - id: spec-v2-done
           kind: test-suite

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rustcraft::sim::{sha256, Engine, Input};
+use rustcraft::sim::{Engine, Input};
 
 struct Case {
     seed: u64,
@@ -70,6 +70,7 @@ fn load_cases(dir: &PathBuf) -> Result<Vec<Case>, String> {
                                         t["z"].as_i64().unwrap_or(0),
                                     )
                                 }),
+                                recipe: i["recipe"].as_u64(),
                             })
                         })
                         .collect()
@@ -105,22 +106,19 @@ fn main() -> ExitCode {
         }
     };
     fs::create_dir_all(&out).ok();
-    let ent = {
-        let d = sha256(b"");
-        let mut s = String::new();
-        for b in &d[..8] {
-            s.push_str(&format!("{:02x}", b));
-        }
-        s
-    };
     for (i, case) in cases.iter().enumerate() {
         let mut eng = Engine::new(case.seed);
         let n = if smoke {
             100
-        } else if category == "worldgen" {
-            200
         } else {
-            case.ticks
+            match category.as_str() {
+                "worldgen" => 200,
+                "mobs" => 300,
+                "fluids" => 200,
+                "redstone" => 150,
+                "craft" => 300,
+                _ => case.ticks,
+            }
         };
         let mut trace = String::new();
         for t in 0..n {
@@ -128,17 +126,18 @@ fn main() -> ExitCode {
                 case.inputs.iter().filter(|inp| inp.tick == t).cloned().collect();
             eng.step(&tick_inputs);
             trace.push_str(&format!(
-                "T{} {} {} {} {:.4},{:.4},{:.4},{:.2},{:.2},{:.1}\n",
+                "T{} {} {} {} {:.4},{:.4},{:.4},{:.2},{:.2},{:.1},{}\n",
                 t,
                 eng.state_hash(),
                 eng.tick_changes(),
-                ent,
+                eng.entity_hash(),
                 eng.x(),
                 eng.y(),
                 eng.z(),
                 eng.yaw(),
                 eng.pitch(),
-                eng.health()
+                eng.health(),
+                eng.inv_str()
             ));
         }
         if fs::write(out.join(format!("case{i}.trace")), trace).is_err() {

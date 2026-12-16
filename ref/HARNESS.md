@@ -31,9 +31,10 @@ one JSON object per line:
 ]}
 ```
 
-Ops (v1, per ref/SPEC.md §6): `move` (normalized dx/dz, sprint/sneak flags
+Ops (per ref/SPEC.md §6): `move` (normalized dx/dz, sprint/sneak flags
 optional), `look`, `jump`, `use` (block target), `attack` (block target),
-`drop`, `sneak`, `chat`. Seeds and tapes come from `$SWARM_SEED` via a fresh
+`drop`, `sneak`, `chat`, `water` (block target), `spark` (block target),
+`craft` (recipe index). Seeds and tapes come from `$SWARM_SEED` via a fresh
 random stream per lease, so no two leases test the same world.
 
 ## 3. Tick clock
@@ -54,8 +55,9 @@ T<tick> <statehash> <blockchanges> <entityhash> <player>
   (ref/SPEC.md §5), first 16 hex chars.
 - `blockchanges`: `none` or the sorted list `x,y,z,id` of blocks changed this
   tick.
-- `entityhash`: SHA-256 of the canonical entity dump (empty in v1).
-- `player`: `x,y,z,yaw,pitch,health` quantised per ref/SPEC.md §5.
+- `entityhash`: SHA-256 of the canonical entity dump (the ember crawlers,
+  ref/SPEC.md §9), first 16 hex chars; the empty-input prefix when no mobs.
+- `player`: `x,y,z,yaw,pitch,health,inv` quantised per ref/SPEC.md §5.
 
 ## 5. Canonical state dump
 
@@ -71,6 +73,10 @@ there is out of the hash and may differ.
   per-tick player state.
 - `state`: full tape, full per-tick trace comparison.
 - `save`: run the tape, compare save bytes (ref/SPEC.md §7).
+- `mobs`: seed, zero input, 300 ticks; entity hash and player state.
+- `fluids`: water tape, 200 ticks; block changes and state hash.
+- `redstone`: spark tape, 150 ticks; powered-wire count in the state hash.
+- `craft`: gather-and-craft tape, 300 ticks; inventory in the trace.
 
 ## 7. Fixed worldgen coordinates
 

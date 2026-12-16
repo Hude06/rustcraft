@@ -3,7 +3,7 @@
 //! Emberfall engine — the port side, written against ref/SPEC.md.
 //! Independent of ref/refcraft by design: the harness diffs the two.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 // ---------------------------------------------------------------- sha256
 
@@ -107,7 +107,8 @@ fn field(seed: u64, x: i64, z: i64, scale: i64) -> i64 {
     let (iz, fz) = (z.div_euclid(scale), z.rem_euclid(scale));
     let d = scale * scale;
     let lo = cell(seed, ix, iz) + (cell(seed, ix + 1, iz) - cell(seed, ix, iz)) * fx / d;
-    let hi = cell(seed, ix, iz + 1) + (cell(seed, ix + 1, iz + 1) - cell(seed, ix, iz + 1)) * fx / d;
+    let hi =
+        cell(seed, ix, iz + 1) + (cell(seed, ix + 1, iz + 1) - cell(seed, ix, iz + 1)) * fx / d;
     lo + (hi - lo) * fz / d
 }
 
@@ -123,6 +124,8 @@ pub const CORE: u16 = 4;
 pub const BARK: u16 = 5;
 pub const LEAF: u16 = 6;
 pub const MOSS: u16 = 7;
+pub const WATER: u16 = 8;
+pub const WIRE: u16 = 9;
 
 pub fn terrain_column(seed: u64, x: i64, z: i64) -> [u16; 128] {
     let h = terrain_height(seed, x, z);
@@ -153,9 +156,7 @@ pub fn terrain_column(seed: u64, x: i64, z: i64) -> [u16; 128] {
             for dy in (trunk - 2)..=(trunk + 1) {
                 for dx in -2i64..=2 {
                     for dz in -2i64..=2 {
-                        if dx.abs() + dy.abs() + dz.abs() <= 4
-                            && c[(h + dy) as usize] == AIR
-                        {
+                        if dx.abs() + dy.abs() + dz.abs() <= 4 && c[(h + dy) as usize] == AIR {
                             c[(h + dy) as usize] = LEAF;
                         }
                     }
@@ -175,6 +176,11 @@ const GRAVITY: f64 = 0.08;
 const LEAP: f64 = 0.42;
 const SINK: f64 = -3.92;
 
+// crawler (spec §9)
+const C_HALF: f64 = 0.3;
+const C_HEIGHT: f64 = 0.9;
+const C_WALK: f64 = 0.06;
+
 #[derive(Clone)]
 pub struct Input {
     pub tick: u64,
@@ -182,6 +188,18 @@ pub struct Input {
     pub dx: f64,
     pub dz: f64,
     pub target: Option<(i64, i64, i64)>,
+    pub recipe: Option<u64>,
+}
+
+struct Crawler {
+    id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f64,
+    vy: f64,
+    health: f64,
+    grounded: bool,
 }
 
 pub struct Engine {
@@ -195,13 +213,41 @@ pub struct Engine {
     vy: f64,
     health: f64,
     grounded: bool,
+    mobs: Vec<Crawler>,
+    levels: HashMap<(i64, i64, i64), u8>,
+    powered: HashSet<(i64, i64, i64)>,
+    inv: BTreeMap<u16, u32>,
     tick: u64,
     all_changes: Vec<(i64, i64, i64, u16)>,
     tick_from: usize,
 }
 
+// recipes: (ingredients, product count, product)
+const RECIPES: [([(u16, u32); 2], u32, u16); 3] = [
+    ([(BARK, 2), (MOSS, 1)], 1, LEAF),
+    ([(ROCK, 3), (AIR, 0)], 1, CORE),
+    ([(TURF, 2), (LOAM, 1)], 1, BARK),
+];
+
 impl Engine {
     pub fn new(seed: u64) -> Engine {
+        let mut mobs = Vec::new();
+        for i in 0..2u64 {
+            let v = mix(seed ^ 0x4D0B_5000 ^ i);
+            let x = -8 + (v % 17) as i64;
+            let z = -8 + ((v >> 17) % 17) as i64;
+            let y = terrain_height(seed, x, z) + 1;
+            mobs.push(Crawler {
+                id: i as u32,
+                x: x as f64 + 0.5,
+                y: y as f64,
+                z: z as f64 + 0.5,
+                yaw: 0.0,
+                vy: 0.0,
+                health: 10.0,
+                grounded: true,
+            });
+        }
         Engine {
             seed,
             cols: BTreeMap::new(),
@@ -213,6 +259,10 @@ impl Engine {
             vy: 0.0,
             health: 20.0,
             grounded: true,
+            mobs,
+            levels: HashMap::new(),
+            powered: HashSet::new(),
+            inv: BTreeMap::new(),
             tick: 0,
             all_changes: Vec::new(),
             tick_from: 0,
@@ -237,6 +287,11 @@ impl Engine {
         self.column(x, z)[y as usize]
     }
 
+    fn solid(&mut self, x: i64, y: i64, z: i64) -> bool {
+        let id = self.block(x, y, z);
+        id != AIR && id != WATER
+    }
+
     fn put(&mut self, x: i64, y: i64, z: i64, id: u16) {
         if y < 0 || y > 127 {
             return;
@@ -248,43 +303,43 @@ impl Engine {
     }
 
     /// Move one axis, resolving against solids. Returns true if blocked.
-    fn slide(&mut self, axis: u8, d: f64) -> bool {
+    fn slide(&mut self, hw: f64, hh: f64, pos: &mut [f64; 3], axis: u8, d: f64) -> bool {
         if d == 0.0 {
             return false;
         }
-        let mut p = [self.x, self.y, self.z];
+        let mut p = *pos;
         p[axis as usize] += d;
-        let lo = [p[0] - HALF, p[1], p[2] - HALF];
-        let hi = [p[0] + HALF, p[1] + HEIGHT, p[2] + HALF];
+        let lo = [p[0] - hw, p[1], p[2] - hw];
+        let hi = [p[0] + hw, p[1] + hh, p[2] + hw];
         let mut blocked = false;
         let mut best = p;
         for bx in (lo[0].floor() as i64)..=(hi[0].floor() as i64) {
             for by in (lo[1].floor() as i64)..=(hi[1].floor() as i64) {
                 for bz in (lo[2].floor() as i64)..=(hi[2].floor() as i64) {
-                    if self.block(bx, by, bz) == AIR {
+                    if !self.solid(bx, by, bz) {
                         continue;
                     }
                     blocked = true;
                     let edge = match axis {
                         0 => {
                             if d > 0.0 {
-                                bx as f64 - HALF
+                                bx as f64 - hw
                             } else {
-                                (bx + 1) as f64 + HALF
+                                (bx + 1) as f64 + hw
                             }
                         }
                         1 => {
                             if d > 0.0 {
-                                by as f64 - HEIGHT
+                                by as f64 - hh
                             } else {
                                 (by + 1) as f64
                             }
                         }
                         _ => {
                             if d > 0.0 {
-                                bz as f64 - HALF
+                                bz as f64 - hw
                             } else {
-                                (bz + 1) as f64 + HALF
+                                (bz + 1) as f64 + hw
                             }
                         }
                     };
@@ -295,11 +350,148 @@ impl Engine {
             }
         }
         if blocked {
-            self.x = best[0];
-            self.y = best[1];
-            self.z = best[2];
+            *pos = best;
         }
         blocked
+    }
+
+    fn craft(&mut self, r: usize) {
+        let (ings, _, prod) = RECIPES[r];
+        for &(id, n) in ings.iter() {
+            if id == AIR {
+                continue;
+            }
+            if self.inv.get(&id).copied().unwrap_or(0) < n {
+                return;
+            }
+        }
+        for &(id, n) in ings.iter() {
+            if id == AIR {
+                continue;
+            }
+            let c = self.inv.get(&id).copied().unwrap_or(0);
+            if c == n {
+                self.inv.remove(&id);
+            } else {
+                self.inv.insert(id, c - n);
+            }
+        }
+        *self.inv.entry(prod).or_insert(0) += 1;
+    }
+
+    fn step_fluids(&mut self) {
+        let mut cells: Vec<(i64, i64, i64, u8)> = Vec::new();
+        for (&(x, z), col) in self.cols.range(&(-24, -24)..=&(24, 24)) {
+            for y in 0..128i64 {
+                if col[y as usize] == WATER {
+                    let lvl = *self.levels.get(&(x, y, z)).unwrap_or(&8);
+                    cells.push((x, y, z, lvl));
+                }
+            }
+        }
+        cells.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)).then(a.2.cmp(&b.2)));
+        let mut placed: Vec<(i64, i64, i64, u8)> = Vec::new();
+        for &(x, y, z, lvl) in &cells {
+            if self.block(x, y - 1, z) == AIR {
+                placed.push((x, y - 1, z, lvl));
+            } else if lvl > 1 {
+                for &(nx, nz) in &[(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                    if self.block(nx, y, nz) == AIR {
+                        placed.push((nx, y, nz, lvl - 1));
+                    }
+                }
+            }
+        }
+        for (x, y, z, lvl) in placed {
+            if self.block(x, y, z) == AIR {
+                self.put(x, y, z, WATER);
+                self.levels.insert((x, y, z), lvl);
+            }
+        }
+    }
+
+    fn step_redstone(&mut self) {
+        let mut wires: Vec<(i64, i64, i64)> = Vec::new();
+        let mut cores: Vec<(i64, i64, i64)> = Vec::new();
+        for (&(x, z), col) in self.cols.range(&(-24, -24)..=&(24, 24)) {
+            for y in 0..128i64 {
+                match col[y as usize] {
+                    WIRE => wires.push((x, y, z)),
+                    CORE => cores.push((x, y, z)),
+                    _ => {}
+                }
+            }
+        }
+        let mut powered: HashSet<(i64, i64, i64)> = HashSet::new();
+        let mut queue: Vec<(i64, i64, i64)> = Vec::new();
+        let core_set: HashSet<(i64, i64, i64)> = cores.iter().copied().collect();
+        for &(x, y, z) in &wires {
+            for &(nx, ny, nz) in &[
+                (x + 1, y, z),
+                (x - 1, y, z),
+                (x, y + 1, z),
+                (x, y - 1, z),
+                (x, y, z + 1),
+                (x, y, z - 1),
+            ] {
+                if core_set.contains(&(nx, ny, nz)) {
+                    powered.insert((x, y, z));
+                    queue.push((x, y, z));
+                    break;
+                }
+            }
+        }
+        let wire_set: HashSet<(i64, i64, i64)> = wires.iter().copied().collect();
+        while let Some(c) = queue.pop() {
+            for &(nx, ny, nz) in &[
+                (c.0 + 1, c.1, c.2),
+                (c.0 - 1, c.1, c.2),
+                (c.0, c.1 + 1, c.2),
+                (c.0, c.1 - 1, c.2),
+                (c.0, c.1, c.2 + 1),
+                (c.0, c.1, c.2 - 1),
+            ] {
+                if wire_set.contains(&(nx, ny, nz)) && !powered.contains(&(nx, ny, nz)) {
+                    powered.insert((nx, ny, nz));
+                    queue.push((nx, ny, nz));
+                }
+            }
+        }
+        self.powered = powered;
+    }
+
+    fn step_mobs(&mut self) {
+        for i in 0..self.mobs.len() {
+            let rad = self.mobs[i].yaw.to_radians();
+            let dx = rad.sin() * C_WALK;
+            let dz = rad.cos() * C_WALK;
+            self.mobs[i].vy -= GRAVITY;
+            if self.mobs[i].vy < SINK {
+                self.mobs[i].vy = SINK;
+            }
+            let mut pos = [self.mobs[i].x, self.mobs[i].y, self.mobs[i].z];
+            if self.slide(C_HALF, C_HEIGHT, &mut pos, 0, dx) {
+                self.mobs[i].yaw = (self.mobs[i].yaw + 90.0) % 360.0;
+            }
+            let vy = self.mobs[i].vy;
+            let down = self.slide(C_HALF, C_HEIGHT, &mut pos, 1, vy);
+            if self.slide(C_HALF, C_HEIGHT, &mut pos, 2, dz) {
+                self.mobs[i].yaw = (self.mobs[i].yaw + 90.0) % 360.0;
+            }
+            self.mobs[i].x = pos[0];
+            self.mobs[i].y = pos[1];
+            self.mobs[i].z = pos[2];
+            if down {
+                self.mobs[i].vy = 0.0;
+            }
+            self.mobs[i].grounded = down;
+            let ddx = self.x - self.mobs[i].x;
+            let ddz = self.z - self.mobs[i].z;
+            let ddy = self.y - self.mobs[i].y;
+            if ddx * ddx + ddz * ddz < 1.0 && ddy.abs() < 2.0 {
+                self.health = (self.health - 1.0).max(0.0);
+            }
+        }
     }
 
     pub fn step(&mut self, inputs: &[Input]) {
@@ -326,9 +518,28 @@ impl Engine {
                 }
                 "attack" => {
                     if let Some((x, y, z)) = i.target {
-                        if self.block(x, y, z) != AIR {
+                        let id = self.block(x, y, z);
+                        if id != AIR {
                             self.put(x, y, z, AIR);
+                            self.levels.remove(&(x, y, z));
+                            *self.inv.entry(id).or_insert(0) += 1;
                         }
+                    }
+                }
+                "water" => {
+                    if let Some((x, y, z)) = i.target {
+                        self.put(x, y, z, WATER);
+                        self.levels.insert((x, y, z), 8);
+                    }
+                }
+                "spark" => {
+                    if let Some((x, y, z)) = i.target {
+                        self.put(x, y, z, CORE);
+                    }
+                }
+                "craft" => {
+                    if let Some(r) = i.recipe {
+                        self.craft(r as usize);
                     }
                 }
                 _ => {}
@@ -344,10 +555,14 @@ impl Engine {
         } else {
             (dx * WALK, dz * WALK)
         };
-        self.slide(0, hx);
+        let mut pp = [self.x, self.y, self.z];
+        self.slide(HALF, HEIGHT, &mut pp, 0, hx);
         let v = self.vy;
-        let down = self.slide(1, v);
-        self.slide(2, hz);
+        let down = self.slide(HALF, HEIGHT, &mut pp, 1, v);
+        self.slide(HALF, HEIGHT, &mut pp, 2, hz);
+        self.x = pp[0];
+        self.y = pp[1];
+        self.z = pp[2];
         if down {
             self.vy = 0.0;
         }
@@ -355,7 +570,21 @@ impl Engine {
         if down && v < 0.0 && -v > 1.2 {
             self.health = (self.health - ((-v - 1.2) * 4.0).floor()).max(0.0);
         }
+        self.step_fluids();
+        self.step_redstone();
+        self.step_mobs();
         self.tick += 1;
+    }
+
+    pub fn inv_str(&self) -> String {
+        if self.inv.is_empty() {
+            return "-".to_string();
+        }
+        self.inv
+            .iter()
+            .map(|(id, n)| format!("{id}:{n}"))
+            .collect::<Vec<_>>()
+            .join(";")
     }
 
     pub fn state_hash(&mut self) -> String {
@@ -369,10 +598,32 @@ impl Engine {
                 }
             }
         }
+        let wires = self.powered.iter().filter(|(x, _, _)| x.abs() <= 16).count();
         s.push_str(&format!(
-            "{:.4},{:.4},{:.4},{:.2},{:.2},{:.1};time={};",
-            self.x, self.y, self.z, self.yaw, self.pitch, self.health, self.tick
+            "{:.4},{:.4},{:.4},{:.2},{:.2},{:.1};wires={};inv={};time={};",
+            self.x,
+            self.y,
+            self.z,
+            self.yaw,
+            self.pitch,
+            self.health,
+            wires,
+            self.inv_str(),
+            self.tick
         ));
+        hash16(&sha256(s.as_bytes()))
+    }
+
+    pub fn entity_hash(&self) -> String {
+        let mut s = String::new();
+        let mut v: Vec<&Crawler> = self.mobs.iter().collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        for m in v {
+            s.push_str(&format!(
+                "{};{:.4},{:.4},{:.4},{:.1},{:.1};",
+                m.id, m.x, m.y, m.z, m.yaw, m.health
+            ));
+        }
         hash16(&sha256(s.as_bytes()))
     }
 
@@ -403,6 +654,11 @@ impl Engine {
             out.extend_from_slice(&(y as i32).to_le_bytes());
             out.extend_from_slice(&(z as i32).to_le_bytes());
             out.extend_from_slice(&id.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.inv.len() as u32).to_le_bytes());
+        for (id, n) in &self.inv {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&(*n as u32).to_le_bytes());
         }
         out
     }
@@ -463,11 +719,6 @@ mod tests {
     fn sha_matches_known() {
         // sha256("abc")
         let d = sha256(b"abc");
-        assert_eq!(
-            &d[..4],
-            &[0xba, 0x78, 0x16, 0xbf][..],
-            "sha256 sanity"
-        );
+        assert_eq!(&d[..4], &[0xba, 0x78, 0x16, 0xbf][..], "sha256 sanity");
     }
 }
-

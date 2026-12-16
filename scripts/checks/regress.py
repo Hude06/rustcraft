@@ -12,6 +12,10 @@ CHECKS = {
     "physics": "diff-physics",
     "state": "diff-state",
     "save": "diff-save",
+    "mobs": "diff-mobs",
+    "fluids": "diff-fluids",
+    "redstone": "diff-redstone",
+    "craft": "diff-craft",
 }
 
 

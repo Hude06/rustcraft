@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! refcraft — the reference implementation of ref/SPEC.md (Emberfall v1).
+//! refcraft — the reference implementation of ref/SPEC.md (Emberfall v1+v2).
 //! Runs case files and emits per-tick traces + saves per ref/HARNESS.md.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -23,7 +23,8 @@ const K: [u32; 64] = [
 
 fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
     let mut msg = data.to_vec();
     let bitlen = (data.len() as u64) * 8;
@@ -96,9 +97,7 @@ fn sm64(state: u64) -> (u64, u64) {
 
 fn lattice(seed: u64, i: i64, j: i64) -> i64 {
     let (_, z) = sm64(
-        seed
-            ^ (i as u64).wrapping_mul(MIX1)
-            ^ (j as u64).wrapping_mul(MIX2),
+        seed ^ (i as u64).wrapping_mul(MIX1) ^ (j as u64).wrapping_mul(MIX2),
     );
     (z % 4096) as i64
 }
@@ -132,6 +131,8 @@ const CORE: u16 = 4;
 const BARK: u16 = 5;
 const LEAF: u16 = 6;
 const MOSS: u16 = 7;
+const WATER: u16 = 8;
+const WIRE: u16 = 9;
 
 fn column(seed: u64, x: i64, z: i64) -> [u16; 128] {
     let mut col = [AIR; 128];
@@ -194,10 +195,7 @@ impl World {
     }
 
     fn col(&mut self, x: i64, z: i64) -> [u16; 128] {
-        *self
-            .cols
-            .entry((x, z))
-            .or_insert_with(|| column(self.seed, x, z))
+        *self.cols.entry((x, z)).or_insert_with(|| column(self.seed, x, z))
     }
 
     fn get(&mut self, x: i64, y: i64, z: i64) -> u16 {
@@ -211,26 +209,93 @@ impl World {
         if y < 0 || y >= 128 {
             return;
         }
-        let col = self.col(x, z);
-        let mut col = col;
+        let mut col = self.col(x, z);
         col[y as usize] = id;
         *self.cols.get_mut(&(x, z)).unwrap() = col;
         self.changes.push((x, y, z, id));
     }
 
     fn solid(&mut self, x: i64, y: i64, z: i64) -> bool {
-        self.get(x, y, z) != AIR
+        let id = self.get(x, y, z);
+        id != AIR && id != WATER
     }
 }
 
 // ---------------------------------------------------------------- spec §4
 
-const HW: f64 = 0.3; // half width
-const PH: f64 = 1.8; // height
+const HW: f64 = 0.3; // player half width
+const PH: f64 = 1.8; // player height
 const SPEED: f64 = 0.1;
 const GRAV: f64 = 0.08;
 const JUMP: f64 = 0.42;
 const TERM: f64 = -3.92;
+
+// crawler (spec §9)
+const CHW: f64 = 0.3;
+const CHH: f64 = 0.9;
+const CSPEED: f64 = 0.06;
+
+fn blocked_axis(
+    world: &mut World,
+    pos: &mut [f64; 3],
+    hw: f64,
+    hh: f64,
+    axis: u8,
+    delta: f64,
+) -> bool {
+    if delta == 0.0 {
+        return false;
+    }
+    let mut p = *pos;
+    p[axis as usize] += delta;
+    let mut hit = false;
+    let mut best = p;
+    let x0 = (p[0] - hw).floor() as i64;
+    let x1 = (p[0] + hw).floor() as i64;
+    let y0 = p[1].floor() as i64;
+    let y1 = (p[1] + hh).floor() as i64;
+    let z0 = (p[2] - hw).floor() as i64;
+    let z1 = (p[2] + hw).floor() as i64;
+    for bx in x0..=x1 {
+        for by in y0..=y1 {
+            for bz in z0..=z1 {
+                if !world.solid(bx, by, bz) {
+                    continue;
+                }
+                hit = true;
+                let edge = match axis {
+                    0 => {
+                        if delta > 0.0 {
+                            bx as f64 - hw
+                        } else {
+                            (bx + 1) as f64 + hw
+                        }
+                    }
+                    1 => {
+                        if delta > 0.0 {
+                            by as f64 - hh
+                        } else {
+                            (by + 1) as f64
+                        }
+                    }
+                    _ => {
+                        if delta > 0.0 {
+                            bz as f64 - hw
+                        } else {
+                            (bz + 1) as f64 + hw
+                        }
+                    }
+                };
+                let cur = best[axis as usize];
+                best[axis as usize] = if delta > 0.0 { cur.min(edge) } else { cur.max(edge) };
+            }
+        }
+    }
+    if hit {
+        *pos = best;
+    }
+    hit
+}
 
 struct Player {
     x: f64,
@@ -243,65 +308,15 @@ struct Player {
     grounded: bool,
 }
 
-fn blocked_axis(world: &mut World, p: &mut Player, axis: u8, delta: f64) -> bool {
-    if delta == 0.0 {
-        return false;
-    }
-    let (mut x, mut y, mut z) = (p.x, p.y, p.z);
-    match axis {
-        0 => x += delta,
-        1 => y += delta,
-        _ => z += delta,
-    }
-    let mut hit = false;
-    let mut best = [x, y, z];
-    let x0 = (x - HW).floor() as i64;
-    let x1 = (x + HW).floor() as i64;
-    let y0 = y.floor() as i64;
-    let y1 = (y + PH).floor() as i64;
-    let z0 = (z - HW).floor() as i64;
-    let z1 = (z + HW).floor() as i64;
-    for bx in x0..=x1 {
-        for by in y0..=y1 {
-            for bz in z0..=z1 {
-                if !world.solid(bx, by, bz) {
-                    continue;
-                }
-                hit = true;
-                let edge = match axis {
-                    0 => {
-                        if delta > 0.0 {
-                            bx as f64 - HW
-                        } else {
-                            (bx + 1) as f64 + HW
-                        }
-                    }
-                    1 => {
-                        if delta > 0.0 {
-                            by as f64 - PH
-                        } else {
-                            (by + 1) as f64
-                        }
-                    }
-                    _ => {
-                        if delta > 0.0 {
-                            bz as f64 - HW
-                        } else {
-                            (bz + 1) as f64 + HW
-                        }
-                    }
-                };
-                let cur = best[axis as usize];
-                best[axis as usize] = if delta > 0.0 { cur.min(edge) } else { cur.max(edge) };
-            }
-        }
-    }
-    if hit {
-        p.x = best[0];
-        p.y = best[1];
-        p.z = best[2];
-    }
-    hit
+struct Crawler {
+    id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f64,
+    vy: f64,
+    health: f64,
+    grounded: bool,
 }
 
 // ---------------------------------------------------------------- sim
@@ -309,13 +324,41 @@ fn blocked_axis(world: &mut World, p: &mut Player, axis: u8, delta: f64) -> bool
 struct Sim {
     world: World,
     p: Player,
+    mobs: Vec<Crawler>,
+    levels: HashMap<(i64, i64, i64), u8>,
+    powered: HashSet<(i64, i64, i64)>,
+    inv: BTreeMap<u16, u32>,
     tick: u64,
-    tick_start: usize, // index into world.changes where this tick's changes begin
+    tick_start: usize,
 }
+
+// recipes: (ingredients, product)
+const RECIPES: [([(u16, u32); 2], usize, u16); 3] = [
+    ([(BARK, 2), (MOSS, 1)], 1, LEAF),
+    ([(ROCK, 3), (AIR, 0)], 1, CORE),
+    ([(TURF, 2), (LOAM, 1)], 1, BARK),
+];
 
 impl Sim {
     fn new(seed: u64) -> Self {
         let h = height(seed, 0, 0);
+        let mut mobs = Vec::new();
+        for i in 0..2u64 {
+            let (_, v) = sm64(seed ^ 0x4D0B_5000 ^ i);
+            let x = -8 + (v % 17) as i64;
+            let z = -8 + ((v >> 17) % 17) as i64;
+            let y = height(seed, x, z) + 1;
+            mobs.push(Crawler {
+                id: i as u32,
+                x: x as f64 + 0.5,
+                y: y as f64,
+                z: z as f64 + 0.5,
+                yaw: 0.0,
+                vy: 0.0,
+                health: 10.0,
+                grounded: true,
+            });
+        }
         Sim {
             world: World::new(seed),
             p: Player {
@@ -328,8 +371,168 @@ impl Sim {
                 health: 20.0,
                 grounded: true,
             },
+            mobs,
+            levels: HashMap::new(),
+            powered: HashSet::new(),
+            inv: BTreeMap::new(),
             tick: 0,
             tick_start: 0,
+        }
+    }
+
+    fn craft(&mut self, r: usize) {
+        let (ings, _, prod) = RECIPES[r];
+        for &(id, n) in ings.iter() {
+            if id == AIR {
+                continue;
+            }
+            if self.inv.get(&id).copied().unwrap_or(0) < n {
+                return;
+            }
+        }
+        for &(id, n) in ings.iter() {
+            if id == AIR {
+                continue;
+            }
+            let c = self.inv.get(&id).copied().unwrap_or(0);
+            if c == n {
+                self.inv.remove(&id);
+            } else {
+                self.inv.insert(id, c - n);
+            }
+        }
+        *self.inv.entry(prod).or_insert(0) += 1;
+    }
+
+    fn step_fluids(&mut self) {
+        let mut keys: Vec<(i64, i64)> = self
+            .world
+            .cols
+            .keys()
+            .filter(|(x, z)| x.abs() <= 24 && z.abs() <= 24)
+            .copied()
+            .collect();
+        keys.sort();
+        let mut cells: Vec<(i64, i64, i64, u8)> = Vec::new();
+        for (x, z) in keys {
+            let col = self.world.cols[&(x, z)];
+            for y in 0..128i64 {
+                if col[y as usize] == WATER {
+                    let lvl = *self.levels.get(&(x, y, z)).unwrap_or(&8);
+                    cells.push((x, y, z, lvl));
+                }
+            }
+        }
+        cells.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)).then(a.2.cmp(&b.2)));
+        let mut placed: Vec<(i64, i64, i64, u8)> = Vec::new();
+        for &(x, y, z, lvl) in &cells {
+            if self.world.get(x, y - 1, z) == AIR {
+                placed.push((x, y - 1, z, lvl));
+            } else if lvl > 1 {
+                for &(nx, nz) in &[(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                    if self.world.get(nx, y, nz) == AIR {
+                        placed.push((nx, y, nz, lvl - 1));
+                    }
+                }
+            }
+        }
+        for (x, y, z, lvl) in placed {
+            if self.world.get(x, y, z) == AIR {
+                self.world.set(x, y, z, WATER);
+                self.levels.insert((x, y, z), lvl);
+            }
+        }
+    }
+
+    fn step_redstone(&mut self) {
+        let mut keys: Vec<(i64, i64)> = self
+            .world
+            .cols
+            .keys()
+            .filter(|(x, z)| x.abs() <= 24 && z.abs() <= 24)
+            .copied()
+            .collect();
+        keys.sort();
+        let mut wires: Vec<(i64, i64, i64)> = Vec::new();
+        let mut cores: Vec<(i64, i64, i64)> = Vec::new();
+        for (x, z) in keys {
+            let col = self.world.cols[&(x, z)];
+            for y in 0..128i64 {
+                match col[y as usize] {
+                    WIRE => wires.push((x, y, z)),
+                    CORE => cores.push((x, y, z)),
+                    _ => {}
+                }
+            }
+        }
+        let mut powered: HashSet<(i64, i64, i64)> = HashSet::new();
+        let mut queue: Vec<(i64, i64, i64)> = Vec::new();
+        for &(x, y, z) in &wires {
+            for &(nx, ny, nz) in &[
+                (x + 1, y, z),
+                (x - 1, y, z),
+                (x, y + 1, z),
+                (x, y - 1, z),
+                (x, y, z + 1),
+                (x, y, z - 1),
+            ] {
+                if cores.contains(&(nx, ny, nz)) {
+                    powered.insert((x, y, z));
+                    queue.push((x, y, z));
+                    break;
+                }
+            }
+        }
+        let wire_set: HashSet<(i64, i64, i64)> = wires.iter().copied().collect();
+        while let Some(c) = queue.pop() {
+            for &(nx, ny, nz) in &[
+                (c.0 + 1, c.1, c.2),
+                (c.0 - 1, c.1, c.2),
+                (c.0, c.1 + 1, c.2),
+                (c.0, c.1 - 1, c.2),
+                (c.0, c.1, c.2 + 1),
+                (c.0, c.1, c.2 - 1),
+            ] {
+                if wire_set.contains(&(nx, ny, nz)) && !powered.contains(&(nx, ny, nz)) {
+                    powered.insert((nx, ny, nz));
+                    queue.push((nx, ny, nz));
+                }
+            }
+        }
+        self.powered = powered;
+    }
+
+    fn step_mobs(&mut self) {
+        for i in 0..self.mobs.len() {
+            let rad = self.mobs[i].yaw.to_radians();
+            let dx = rad.sin() * CSPEED;
+            let dz = rad.cos() * CSPEED;
+            self.mobs[i].vy -= GRAV;
+            if self.mobs[i].vy < TERM {
+                self.mobs[i].vy = TERM;
+            }
+            let mut pos = [self.mobs[i].x, self.mobs[i].y, self.mobs[i].z];
+            if blocked_axis(&mut self.world, &mut pos, CHW, CHH, 0, dx) {
+                self.mobs[i].yaw = (self.mobs[i].yaw + 90.0) % 360.0;
+            }
+            let vy = self.mobs[i].vy;
+            let down = blocked_axis(&mut self.world, &mut pos, CHW, CHH, 1, vy);
+            if blocked_axis(&mut self.world, &mut pos, CHW, CHH, 2, dz) {
+                self.mobs[i].yaw = (self.mobs[i].yaw + 90.0) % 360.0;
+            }
+            self.mobs[i].x = pos[0];
+            self.mobs[i].y = pos[1];
+            self.mobs[i].z = pos[2];
+            if down {
+                self.mobs[i].vy = 0.0;
+            }
+            self.mobs[i].grounded = down;
+            let ddx = self.p.x - self.mobs[i].x;
+            let ddz = self.p.z - self.mobs[i].z;
+            let ddy = self.p.y - self.mobs[i].y;
+            if ddx * ddx + ddz * ddz < 1.0 && ddy.abs() < 2.0 {
+                self.p.health = (self.p.health - 1.0).max(0.0);
+            }
         }
     }
 
@@ -357,9 +560,28 @@ impl Sim {
                 }
                 "attack" => {
                     if let Some(t) = &inp.target {
-                        if self.world.get(t.0, t.1, t.2) != AIR {
+                        let id = self.world.get(t.0, t.1, t.2);
+                        if id != AIR {
                             self.world.set(t.0, t.1, t.2, AIR);
+                            self.levels.remove(&(t.0, t.1, t.2));
+                            *self.inv.entry(id).or_insert(0) += 1;
                         }
+                    }
+                }
+                "water" => {
+                    if let Some(t) = &inp.target {
+                        self.world.set(t.0, t.1, t.2, WATER);
+                        self.levels.insert((t.0, t.1, t.2), 8);
+                    }
+                }
+                "spark" => {
+                    if let Some(t) = &inp.target {
+                        self.world.set(t.0, t.1, t.2, CORE);
+                    }
+                }
+                "craft" => {
+                    if let Some(r) = inp.recipe {
+                        self.craft(r as usize);
                     }
                 }
                 _ => {}
@@ -381,12 +603,16 @@ impl Sim {
             hx = dx * SPEED;
             hz = dz * SPEED;
         }
-        blocked_axis(&mut self.world, &mut self.p, 0, hx);
+        let mut pp = [self.p.x, self.p.y, self.p.z];
+        blocked_axis(&mut self.world, &mut pp, HW, PH, 0, hx);
         let vy = self.p.vy;
         let falling = vy < 0.0;
         let impact = -vy;
-        let down = blocked_axis(&mut self.world, &mut self.p, 1, vy);
-        blocked_axis(&mut self.world, &mut self.p, 2, hz);
+        let down = blocked_axis(&mut self.world, &mut pp, HW, PH, 1, vy);
+        blocked_axis(&mut self.world, &mut pp, HW, PH, 2, hz);
+        self.p.x = pp[0];
+        self.p.y = pp[1];
+        self.p.z = pp[2];
         if down {
             self.p.vy = 0.0;
         }
@@ -397,7 +623,21 @@ impl Sim {
                 self.p.health = 0.0;
             }
         }
+        self.step_fluids();
+        self.step_redstone();
+        self.step_mobs();
         self.tick += 1;
+    }
+
+    fn inv_str(&self) -> String {
+        if self.inv.is_empty() {
+            return "-".into();
+        }
+        self.inv
+            .iter()
+            .map(|(id, n)| format!("{}:{}", id, n))
+            .collect::<Vec<_>>()
+            .join(";")
     }
 
     fn statehash(&mut self) -> String {
@@ -412,12 +652,37 @@ impl Sim {
                 }
             }
         }
+        let wires = self
+            .powered
+            .iter()
+            .filter(|(x, _, _)| x.abs() <= 16)
+            .count();
         let p = &self.p;
         s.push_str(&format!(
-            "{:.4},{:.4},{:.4},{:.2},{:.2},{:.1};",
-            p.x, p.y, p.z, p.yaw, p.pitch, p.health
+            "{:.4},{:.4},{:.4},{:.2},{:.2},{:.1};wires={};inv={};time={};",
+            p.x,
+            p.y,
+            p.z,
+            p.yaw,
+            p.pitch,
+            p.health,
+            wires,
+            self.inv_str(),
+            self.tick
         ));
-        s.push_str(&format!("time={};", self.tick));
+        hex16(&sha256(s.as_bytes()))
+    }
+
+    fn entityhash(&self) -> String {
+        let mut s = String::new();
+        let mut v: Vec<&Crawler> = self.mobs.iter().collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        for m in v {
+            s.push_str(&format!(
+                "{};{:.4},{:.4},{:.4},{:.1},{:.1};",
+                m.id, m.x, m.y, m.z, m.yaw, m.health
+            ));
+        }
         hex16(&sha256(s.as_bytes()))
     }
 
@@ -449,6 +714,11 @@ impl Sim {
             out.extend_from_slice(&(*z as i32).to_le_bytes());
             out.extend_from_slice(&id.to_le_bytes());
         }
+        out.extend_from_slice(&(self.inv.len() as u32).to_le_bytes());
+        for (id, n) in &self.inv {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&(*n as u32).to_le_bytes());
+        }
         out
     }
 }
@@ -462,6 +732,7 @@ struct Input {
     dx: Option<f64>,
     dz: Option<f64>,
     target: Option<(i64, i64, i64)>,
+    recipe: Option<u64>,
 }
 
 struct Case {
@@ -503,6 +774,7 @@ fn load_cases(dir: &PathBuf) -> Vec<Case> {
                                         t["z"].as_i64().unwrap_or(0),
                                     )
                                 }),
+                                recipe: i["recipe"].as_u64(),
                             })
                         })
                         .collect()
@@ -536,15 +808,19 @@ fn main() {
     let category = category.expect("--category");
     let cases = load_cases(&cases_dir);
     fs::create_dir_all(&out).ok();
-    let empty_ent = hex16(&sha256(b""));
     for (i, case) in cases.iter().enumerate() {
         let mut sim = Sim::new(case.seed);
         let n = if smoke {
             100
-        } else if category == "worldgen" {
-            200
         } else {
-            case.ticks
+            match category.as_str() {
+                "worldgen" => 200,
+                "mobs" => 300,
+                "fluids" => 200,
+                "redstone" => 150,
+                "craft" => 300,
+                _ => case.ticks,
+            }
         };
         let mut trace = String::new();
         for t in 0..n {
@@ -556,17 +832,18 @@ fn main() {
                 .collect();
             sim.step(&tick_inputs);
             trace.push_str(&format!(
-                "T{} {} {} {} {:.4},{:.4},{:.4},{:.2},{:.2},{:.1}\n",
+                "T{} {} {} {} {:.4},{:.4},{:.4},{:.2},{:.2},{:.1},{}\n",
                 t,
                 sim.statehash(),
                 sim.changes_str(),
-                empty_ent,
+                sim.entityhash(),
                 sim.p.x,
                 sim.p.y,
                 sim.p.z,
                 sim.p.yaw,
                 sim.p.pitch,
-                sim.p.health
+                sim.p.health,
+                sim.inv_str()
             ));
         }
         fs::write(out.join(format!("case{}.trace", i)), trace).expect("write trace");

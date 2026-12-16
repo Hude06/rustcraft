@@ -1,6 +1,10 @@
 # Categories the port claims to match. A category may be added only after its
 # diff check has passed; regress.py guards everything listed here.
-# worldgen
-# physics
-# state
-# save
+worldgen
+physics
+state
+save
+mobs
+fluids
+redstone
+craft

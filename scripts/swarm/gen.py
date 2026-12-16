@@ -17,7 +17,19 @@ import sys
 SEED = int(os.environ.get("SWARM_SEED", "0"))
 CASES = os.environ.get("SWARM_CASES", "cases")
 
-OPS = ["move", "look", "jump", "use", "attack", "drop", "sneak", "chat"]
+OPS = [
+    "move",
+    "look",
+    "jump",
+    "use",
+    "attack",
+    "drop",
+    "sneak",
+    "chat",
+    "water",
+    "spark",
+    "craft",
+]
 
 
 def rng_for(seed: int, salt: str) -> random.Random:
@@ -44,6 +56,12 @@ def gen_case(seed: int, ticks: int, salt: str) -> dict:
         elif op == "use":
             e["target"] = {"x": r.randint(-8, 8), "y": r.randint(60, 70), "z": r.randint(-8, 8)}
             e["face"] = r.choice(["up", "down", "north", "south", "east", "west"])
+        elif op == "water":
+            e["target"] = {"x": r.randint(-6, 6), "y": r.randint(62, 72), "z": r.randint(-6, 6)}
+        elif op == "spark":
+            e["target"] = {"x": r.randint(-6, 6), "y": r.randint(60, 70), "z": r.randint(-6, 6)}
+        elif op == "craft":
+            e["recipe"] = r.randint(0, 2)
         elif op == "drop":
             e["slot"] = r.randint(0, 8)
         elif op == "chat":

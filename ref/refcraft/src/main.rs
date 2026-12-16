@@ -134,6 +134,12 @@ const MOSS: u16 = 7;
 const WATER: u16 = 8;
 const WIRE: u16 = 9;
 const ASHGRIT: u16 = 10;
+pub const SAND: u16 = 11;
+pub const COBBLE: u16 = 12;
+pub const PLANKS: u16 = 13;
+pub const GLASS: u16 = 14;
+pub const LAVA: u16 = 15;
+pub const IRON: u16 = 16;
 
 fn column(seed: u64, x: i64, z: i64) -> [u16; 128] {
     let mut col = [AIR; 128];
@@ -166,6 +172,32 @@ fn column(seed: u64, x: i64, z: i64) -> [u16; 128] {
         let cave = noise(seed ^ 0xC4E5_B000, x + 3 * y, z - 5 * y, 40);
         if cave > 1900 {
             col[y as usize] = AIR;
+        }
+    }
+    // v4 §3: surface sand; cobble patches; iron ore deeper; lava pockets far down.
+    if noise(seed ^ 0x5A11D500, x, z, 40) < 1100 {
+        for dy in (h - 1)..=h {
+            let y = dy as usize;
+            if col[y] == TURF || col[y] == LOAM {
+                col[y] = SAND;
+            }
+        }
+    }
+    if noise(seed ^ 0x5B0B1200, x, z, 24) < 900 {
+        for y in 12..=24i64 {
+            if col[y as usize] == ROCK {
+                col[y as usize] = COBBLE;
+            }
+        }
+    }
+    for y in 4..12i64 {
+        if col[y as usize] == ROCK && (x * 13 + y * 7 + z * 11) % 9 == 0 {
+            col[y as usize] = IRON;
+        }
+    }
+    for y in 0..6i64 {
+        if col[y as usize] == ROCK && (x * 5 + y * 3 + z * 17) % 11 == 0 {
+            col[y as usize] = LAVA;
         }
     }
     if h >= 60 {
@@ -350,7 +382,7 @@ struct Sim {
 }
 
 // recipes: (ingredients, product)
-const RECIPES: [([(u16, u32); 2], usize, u16); 6] = [
+const RECIPES: [([(u16, u32); 2], usize, u16); 9] = [
     ([(BARK, 2), (MOSS, 1)], 1, LEAF),
     ([(ROCK, 3), (AIR, 0)], 1, CORE),
     ([(TURF, 2), (LOAM, 1)], 1, BARK),
@@ -358,6 +390,10 @@ const RECIPES: [([(u16, u32); 2], usize, u16); 6] = [
     ([(ASHGRIT, 3), (LOAM, 1)], 1, ROCK),
     ([(ASHGRIT, 2), (LEAF, 1)], 1, MOSS),
     ([(CORE, 2), (MOSS, 1)], 1, WIRE),
+    // v4 §12
+    ([(BARK, 1), (AIR, 0)], 4, PLANKS),
+    ([(SAND, 2), (CORE, 1)], 1, GLASS),
+    ([(COBBLE, 4), (AIR, 0)], 1, ROCK),
 ];
 
 impl Sim {
@@ -562,6 +598,8 @@ impl Sim {
         let mut dx = 0.0;
         let mut dz = 0.0;
         let mut jump = false;
+        let mut sprint = false;
+        let mut sneak = false;
         for inp in inputs {
             if inp.tick != self.tick {
                 continue;
@@ -572,6 +610,8 @@ impl Sim {
                     dz = inp.dz.unwrap_or(0.0);
                 }
                 "jump" => jump = true,
+                "sprint" => sprint = true,
+                "sneak" => sneak = true,
                 "use" => {
                     if let Some(t) = &inp.target {
                         if self.world.get(t.0, t.1, t.2) == AIR {
@@ -611,18 +651,35 @@ impl Sim {
         if jump && self.p.grounded {
             self.p.vy = JUMP;
         }
-        self.p.vy -= GRAV;
-        if self.p.vy < TERM {
-            self.p.vy = TERM;
+        // v4 §4: swimming in water; sprint/sneak scale horizontal speed.
+        let in_water = self.world.get(
+            self.p.x.floor() as i64,
+            self.p.y.floor() as i64,
+            self.p.z.floor() as i64,
+        ) == WATER;
+        if in_water {
+            self.p.vy *= 0.8;
+            if self.p.vy < -0.8 {
+                self.p.vy = -0.8;
+            }
+            if jump {
+                self.p.vy = 0.12;
+            }
+        } else {
+            self.p.vy -= GRAV;
+            if self.p.vy < TERM {
+                self.p.vy = TERM;
+            }
         }
+        let mul = if sprint { 2.0 } else if sneak { 0.5 } else { 1.0 };
         let len = (dx * dx + dz * dz).sqrt();
         let (mut hx, mut hz) = (0.0, 0.0);
         if len > 1.0 {
-            hx = dx / len * SPEED;
-            hz = dz / len * SPEED;
+            hx = dx / len * SPEED * mul;
+            hz = dz / len * SPEED * mul;
         } else {
-            hx = dx * SPEED;
-            hz = dz * SPEED;
+            hx = dx * SPEED * mul;
+            hz = dz * SPEED * mul;
         }
         let mut pp = [self.p.x, self.p.y, self.p.z];
         blocked_axis(&mut self.world, &mut pp, HW, PH, 0, hx);

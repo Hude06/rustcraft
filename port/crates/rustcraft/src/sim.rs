@@ -127,6 +127,12 @@ pub const MOSS: u16 = 7;
 pub const WATER: u16 = 8;
 pub const WIRE: u16 = 9;
 pub const ASHGRIT: u16 = 10;
+pub const SAND: u16 = 11;
+pub const COBBLE: u16 = 12;
+pub const PLANKS: u16 = 13;
+pub const GLASS: u16 = 14;
+pub const LAVA: u16 = 15;
+pub const IRON: u16 = 16;
 
 pub fn terrain_column(seed: u64, x: i64, z: i64) -> [u16; 128] {
     let h = terrain_height(seed, x, z);
@@ -159,6 +165,33 @@ pub fn terrain_column(seed: u64, x: i64, z: i64) -> [u16; 128] {
         let cave = field(seed ^ 0xC4E5_B000, x + 3 * y, z - 5 * y, 40);
         if cave > 1900 {
             c[y as usize] = AIR;
+        }
+    }
+    // v4 §3: surface sand where the sand field is low; cobble patches; iron
+    // ore deeper; lava pockets far down.
+    if field(seed ^ 0x5A11D500, x, z, 40) < 1100 {
+        for dy in (h - 1)..=h {
+            let y = dy as usize;
+            if c[y] == TURF || c[y] == LOAM {
+                c[y] = SAND;
+            }
+        }
+    }
+    if field(seed ^ 0x5B0B1200, x, z, 24) < 900 {
+        for y in 12..=24i64 {
+            if c[y as usize] == ROCK {
+                c[y as usize] = COBBLE;
+            }
+        }
+    }
+    for y in 4..12i64 {
+        if c[y as usize] == ROCK && (x * 13 + y * 7 + z * 11) % 9 == 0 {
+            c[y as usize] = IRON;
+        }
+    }
+    for y in 0..6i64 {
+        if c[y as usize] == ROCK && (x * 5 + y * 3 + z * 17) % 11 == 0 {
+            c[y as usize] = LAVA;
         }
     }
     if h >= 60 {
@@ -240,7 +273,7 @@ pub struct Engine {
 }
 
 // recipes: (ingredients, product count, product)
-const RECIPES: [([(u16, u32); 2], u32, u16); 6] = [
+const RECIPES: [([(u16, u32); 2], u32, u16); 9] = [
     ([(BARK, 2), (MOSS, 1)], 1, LEAF),
     ([(ROCK, 3), (AIR, 0)], 1, CORE),
     ([(TURF, 2), (LOAM, 1)], 1, BARK),
@@ -248,6 +281,10 @@ const RECIPES: [([(u16, u32); 2], u32, u16); 6] = [
     ([(ASHGRIT, 3), (LOAM, 1)], 1, ROCK),
     ([(ASHGRIT, 2), (LEAF, 1)], 1, MOSS),
     ([(CORE, 2), (MOSS, 1)], 1, WIRE),
+    // v4 §12
+    ([(BARK, 1), (AIR, 0)], 4, PLANKS),
+    ([(SAND, 2), (CORE, 1)], 1, GLASS),
+    ([(COBBLE, 4), (AIR, 0)], 1, ROCK),
 ];
 
 impl Engine {
@@ -520,6 +557,8 @@ impl Engine {
         let mut dx = 0.0;
         let mut dz = 0.0;
         let mut leap = false;
+        let mut sprint = false;
+        let mut sneak = false;
         for i in inputs {
             if i.tick != self.tick {
                 continue;
@@ -530,6 +569,8 @@ impl Engine {
                     dz = i.dz;
                 }
                 "jump" => leap = true,
+                "sprint" => sprint = true,
+                "sneak" => sneak = true,
                 "use" => {
                     if let Some((x, y, z)) = i.target {
                         if self.block(x, y, z) == AIR {
@@ -569,12 +610,23 @@ impl Engine {
         if leap && self.grounded {
             self.vy = LEAP;
         }
-        self.vy = (self.vy - GRAVITY).max(SINK);
+        // v4 §4: swimming — in water, buoyancy slows the fall and jump swims up.
+        let in_water = self.block(self.x.floor() as i64, self.y.floor() as i64, self.z.floor() as i64) == WATER;
+        if in_water {
+            self.vy = (self.vy * 0.8).max(-0.8);
+            if leap {
+                self.vy = 0.12;
+            }
+        } else {
+            self.vy = (self.vy - GRAVITY).max(SINK);
+        }
+        // v4 §4: sprint doubles, sneak halves horizontal speed.
+        let mul = if sprint { 2.0 } else if sneak { 0.5 } else { 1.0 };
         let n = (dx * dx + dz * dz).sqrt();
         let (hx, hz) = if n > 1.0 {
-            (dx / n * WALK, dz / n * WALK)
+            (dx / n * WALK * mul, dz / n * WALK * mul)
         } else {
-            (dx * WALK, dz * WALK)
+            (dx * WALK * mul, dz * WALK * mul)
         };
         let mut pp = [self.x, self.y, self.z];
         self.slide(HALF, HEIGHT, &mut pp, 0, hx);

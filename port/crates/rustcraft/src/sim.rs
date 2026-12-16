@@ -59,7 +59,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
             t[0] = g;
         }
         for i in 0..8 {
-            h[i] += t[i];
+            h[i] = h[i].wrapping_add(t[i]);
         }
     }
     let mut o = [0u8; 32];
@@ -126,6 +126,7 @@ pub const LEAF: u16 = 6;
 pub const MOSS: u16 = 7;
 pub const WATER: u16 = 8;
 pub const WIRE: u16 = 9;
+pub const ASHGRIT: u16 = 10;
 
 pub fn terrain_column(seed: u64, x: i64, z: i64) -> [u16; 128] {
     let h = terrain_height(seed, x, z);
@@ -143,6 +144,22 @@ pub fn terrain_column(seed: u64, x: i64, z: i64) -> [u16; 128] {
         } else {
             ROCK
         };
+    }
+    // v3 §3: ashgrit patches where the surface field is low
+    if field(seed ^ 0xA5C4_1700, x, z, 48) < 1200 {
+        for dy in (h - 2)..=h {
+            let y = dy as usize;
+            if c[y] == TURF || c[y] == LOAM {
+                c[y] = ASHGRIT;
+            }
+        }
+    }
+    // v3 §3: cave carve pass
+    for y in 4..=(h - 4) {
+        let cave = field(seed ^ 0xC4E5_B000, x + 3 * y, z - 5 * y, 40);
+        if cave > 1900 {
+            c[y as usize] = AIR;
+        }
     }
     if h >= 60 {
         let th = mix(
@@ -223,10 +240,14 @@ pub struct Engine {
 }
 
 // recipes: (ingredients, product count, product)
-const RECIPES: [([(u16, u32); 2], u32, u16); 3] = [
+const RECIPES: [([(u16, u32); 2], u32, u16); 6] = [
     ([(BARK, 2), (MOSS, 1)], 1, LEAF),
     ([(ROCK, 3), (AIR, 0)], 1, CORE),
     ([(TURF, 2), (LOAM, 1)], 1, BARK),
+    // v3 §12
+    ([(ASHGRIT, 3), (LOAM, 1)], 1, ROCK),
+    ([(ASHGRIT, 2), (LEAF, 1)], 1, MOSS),
+    ([(CORE, 2), (MOSS, 1)], 1, WIRE),
 ];
 
 impl Engine {

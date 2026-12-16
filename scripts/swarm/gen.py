@@ -61,7 +61,7 @@ def gen_case(seed: int, ticks: int, salt: str) -> dict:
         elif op == "spark":
             e["target"] = {"x": r.randint(-6, 6), "y": r.randint(60, 70), "z": r.randint(-6, 6)}
         elif op == "craft":
-            e["recipe"] = r.randint(0, 2)
+            e["recipe"] = r.randint(0, 5)
         elif op == "drop":
             e["slot"] = r.randint(0, 8)
         elif op == "chat":

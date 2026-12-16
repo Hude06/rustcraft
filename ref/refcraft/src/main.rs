@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! refcraft — the reference implementation of ref/SPEC.md (Emberfall v1+v2).
+//! refcraft — the reference implementation of ref/SPEC.md (Emberfall v1–v3).
 //! Runs case files and emits per-tick traces + saves per ref/HARNESS.md.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -133,6 +133,7 @@ const LEAF: u16 = 6;
 const MOSS: u16 = 7;
 const WATER: u16 = 8;
 const WIRE: u16 = 9;
+const ASHGRIT: u16 = 10;
 
 fn column(seed: u64, x: i64, z: i64) -> [u16; 128] {
     let mut col = [AIR; 128];
@@ -150,6 +151,22 @@ fn column(seed: u64, x: i64, z: i64) -> [u16; 128] {
         } else {
             ROCK
         };
+    }
+    // v3 §3: ashgrit patches where the surface field is low
+    if noise(seed ^ 0xA5C4_1700, x, z, 48) < 1200 {
+        for dy in (h - 2)..=h {
+            let y = dy as usize;
+            if col[y] == TURF || col[y] == LOAM {
+                col[y] = ASHGRIT;
+            }
+        }
+    }
+    // v3 §3: cave carve pass
+    for y in 4..=(h - 4) {
+        let cave = noise(seed ^ 0xC4E5_B000, x + 3 * y, z - 5 * y, 40);
+        if cave > 1900 {
+            col[y as usize] = AIR;
+        }
     }
     if h >= 60 {
         let (_, th) = sm64(
@@ -333,10 +350,14 @@ struct Sim {
 }
 
 // recipes: (ingredients, product)
-const RECIPES: [([(u16, u32); 2], usize, u16); 3] = [
+const RECIPES: [([(u16, u32); 2], usize, u16); 6] = [
     ([(BARK, 2), (MOSS, 1)], 1, LEAF),
     ([(ROCK, 3), (AIR, 0)], 1, CORE),
     ([(TURF, 2), (LOAM, 1)], 1, BARK),
+    // v3 §12
+    ([(ASHGRIT, 3), (LOAM, 1)], 1, ROCK),
+    ([(ASHGRIT, 2), (LEAF, 1)], 1, MOSS),
+    ([(CORE, 2), (MOSS, 1)], 1, WIRE),
 ];
 
 impl Sim {

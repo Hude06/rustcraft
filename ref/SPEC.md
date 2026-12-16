@@ -1,18 +1,20 @@
-# SPEC — Emberfall simulation core v1
+# SPEC — Emberfall simulation core v3
 
 Emberfall is an original deterministic voxel sandbox. This file is the design
 spec: the reference implementation (`ref/refcraft`) and the port
 (`port/crates/rustcraft`) are both written against it, and the harness
 (ref/HARNESS.md) diffs them. Every constant, formula and ordering rule here is
-normative; if the two sides disagree, the spec wins.
+normative; if the two sides disagree, the spec wins. v3 adds caves, the
+ashgrit block and three crafting recipes (§3, §12).
 
 ## 1. World
 
 - Infinite horizontal plane, chunk = 16×16 columns, world height 128 (y 0..127).
 - Blocks are u16 ids:
   - 0 air, 1 ashen turf, 2 ember loam, 3 deeprock, 4 embercore,
-  - 5 emberbark, 6 glowleaf, 7 glowmoss.
-- All blocks except air are solid for collision.
+  - 5 emberbark, 6 glowleaf, 7 glowmoss, 8 glowwater, 9 emberwire,
+  - 10 ashgrit (v3).
+- All blocks except air and glowwater are solid for collision.
 
 ## 2. Deterministic randomness
 
@@ -59,6 +61,15 @@ Column fill, for y in 0..128:
 - h-3 <= y < h: ember loam (2)
 - y < h-3: deeprock (3), except y < 8 and (x*31 + y*17 + z*7) % 5 == 0 →
   embercore (4)
+
+Ashgrit patches (v3): if `noise(seed ^ 0xA5C41700, x, z, 48) < 1200`, then
+for y in h-2..=h, every ashen turf (1) or ember loam (2) becomes ashgrit
+(10). Ashgrit is solid like the blocks it replaces.
+
+Caves (v3): after the fill and the ashgrit pass, and before trees, for
+y in 4..=h-4: if `noise(seed ^ 0xC4E5B000, x + 3*y, z - 5*y, 40) > 1900`
+then that cell becomes air. The carve never touches y < 4 or the top four
+cells of the column, and never runs above ground.
 
 Trees: `th = sm64(seed ^ 0x7REES_ALT).1` — concretely
 `sm64(seed ^ 0x7EE5E5C0 ^ (x as u64).wrapping_mul(0x9E3779B97F4A7C15)
@@ -185,6 +196,9 @@ and adds the product iff every ingredient is present:
 - recipe 0: 2 emberbark + 1 glowmoss -> 1 glowleaf
 - recipe 1: 3 deeprock -> 1 embercore
 - recipe 2: 2 ashen turf + 1 ember loam -> 1 emberbark
+- recipe 3 (v3): 3 ashgrit + 1 ember loam -> 1 deeprock
+- recipe 4 (v3): 2 ashgrit + 1 glowleaf -> 1 glowmoss
+- recipe 5 (v3): 2 embercore + 1 glowmoss -> 1 emberwire
 
 The inventory appears in the state hash (`inv=`), the trace player field and
 the save format (§5, §7).

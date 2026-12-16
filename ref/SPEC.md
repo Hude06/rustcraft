@@ -1,6 +1,6 @@
-# SPEC — Emberfall simulation core v3
+# SPEC — Rustcraft simulation core v4
 
-Emberfall is an original deterministic voxel sandbox. This file is the design
+Rustcraft is an original deterministic voxel sandbox. This file is the design
 spec: the reference implementation (`ref/refcraft`) and the port
 (`port/crates/rustcraft`) are both written against it, and the harness
 (ref/HARNESS.md) diffs them. Every constant, formula and ordering rule here is
@@ -11,10 +11,11 @@ ashgrit block and three crafting recipes (§3, §12).
 
 - Infinite horizontal plane, chunk = 16×16 columns, world height 128 (y 0..127).
 - Blocks are u16 ids:
-  - 0 air, 1 ashen turf, 2 ember loam, 3 deeprock, 4 embercore,
-  - 5 emberbark, 6 glowleaf, 7 glowmoss, 8 glowwater, 9 emberwire,
-  - 10 ashgrit (v3).
-- All blocks except air and glowwater are solid for collision.
+  - 0 air, 1 grass block, 2 dirt, 3 stone, 4 coal ore,
+  - 5 oak log, 6 oak leaves, 7 moss block, 8 water, 9 redstone,
+  - 10 gravel, 11 sand, 12 cobblestone, 13 oak planks, 14 glass, 15 lava,
+  - 16 iron ore.
+- All blocks except air and water are solid for collision.
 
 ## 2. Deterministic randomness
 
@@ -57,13 +58,13 @@ same helper and unit-test it.)
 Column fill, for y in 0..128:
 
 - y > h: air
-- y == h: ashen turf (1)
-- h-3 <= y < h: ember loam (2)
-- y < h-3: deeprock (3), except y < 8 and (x*31 + y*17 + z*7) % 5 == 0 →
-  embercore (4)
+- y == h: grass block (1)
+- h-3 <= y < h: dirt (2)
+- y < h-3: stone (3), except y < 8 and (x*31 + y*17 + z*7) % 5 == 0 →
+  coal ore (4)
 
 Ashgrit patches (v3): if `noise(seed ^ 0xA5C41700, x, z, 48) < 1200`, then
-for y in h-2..=h, every ashen turf (1) or ember loam (2) becomes ashgrit
+for y in h-2..=h, every grass block (1) or dirt (2) becomes gravel
 (10). Ashgrit is solid like the blocks it replaces.
 
 Caves (v3): after the fill and the ashgrit pass, and before trees, for
@@ -120,11 +121,13 @@ Trace line: `T<tick> <statehash> <blockchanges> <entityhash> <player>` where
 
 - `move` {dx, dz}: sets desired horizontal direction for this tick.
 - `jump`: jump flag for this tick.
-- `use` {x,y,z}: place glowmoss (7) at the target if air.
+- `use` {x,y,z}: place moss block (7) at the target if air.
+- `sprint`: double horizontal speed this tick (§4).
+- `sneak`: halve horizontal speed this tick (§4).
 - `attack` {x,y,z}: set the target block to air and add its id to the
   inventory (§12).
-- `water` {x,y,z}: place glowwater (8) at the target, level 8 (§10).
-- `spark` {x,y,z}: place embercore (4) at the target (§11).
+- `water` {x,y,z}: place water (8) at the target, level 8 (§10).
+- `spark` {x,y,z}: place coal ore (4) at the target (§11).
 - `craft` {recipe}: craft recipe `recipe` from the inventory (§12).
 - `look`, `drop`, `sneak`, `chat`: recorded, no effect in v1.
 
@@ -167,9 +170,9 @@ step and before fluids/redstone are observed, each crawler (sorted by id):
 Entity dump for the entity hash: sorted by id, `id;x,y,z;yaw;health;` with
 %.4f,%.4f,%.4f,%.1f,%.1f.
 
-## 10. Fluids — glowwater
+## 10. Fluids — water
 
-Block id 8, glowwater. Not solid. Placed by the `water` op at level 8 (a level
+Block id 8, water. Not solid. Placed by the `water` op at level 8 (a level
 map keyed by coordinate; default 8).
 
 Per tick, after the player step: collect every water cell in loaded columns
@@ -179,9 +182,9 @@ level; else if level > 1, each horizontal neighbour that is air becomes water
 at level-1. Apply all placements together (a cell already watered this tick is
 not watered again).
 
-## 11. Redstone — emberwire
+## 11. Redstone — redstone
 
-Block id 9, emberwire. Placed by nothing in v1 tapes except worldgen-free
+Block id 9, redstone. Placed by nothing in v1 tapes except worldgen-free
 tests; powered by adjacency. An emberwire is powered if it is orthogonally
 adjacent to an embercore (4), or adjacent to a powered emberwire (fixed point,
 computed per tick over loaded columns within radius 24). The state hash
@@ -193,12 +196,40 @@ Inventory: a map of block id -> count, starting empty. `attack` adds the
 broken block's id to the inventory. `craft {recipe}` consumes the ingredients
 and adds the product iff every ingredient is present:
 
-- recipe 0: 2 emberbark + 1 glowmoss -> 1 glowleaf
-- recipe 1: 3 deeprock -> 1 embercore
-- recipe 2: 2 ashen turf + 1 ember loam -> 1 emberbark
-- recipe 3 (v3): 3 ashgrit + 1 ember loam -> 1 deeprock
-- recipe 4 (v3): 2 ashgrit + 1 glowleaf -> 1 glowmoss
-- recipe 5 (v3): 2 embercore + 1 glowmoss -> 1 emberwire
+- recipe 0: 2 oak log + 1 moss block -> 1 oak leaves
+- recipe 1: 3 stone -> 1 coal ore
+- recipe 2: 2 grass block + 1 dirt -> 1 oak log
+- recipe 3 (v3): 3 gravel + 1 dirt -> 1 stone
+- recipe 4 (v3): 2 gravel + 1 oak leaves -> 1 moss block
+- recipe 5 (v3): 2 coal ore + 1 moss block -> 1 redstone
+- recipe 6 (v4): 1 oak log -> 4 oak planks
+- recipe 7 (v4): 2 sand + 1 coal ore -> 1 glass
+- recipe 8 (v4): 4 cobblestone -> 1 stone
 
 The inventory appears in the state hash (`inv=`), the trace player field and
 the save format (§5, §7).
+
+## 13. v4 — new blocks, physics, crafting
+
+New block ids (display names): 11 sand, 12 cobblestone, 13 oak planks,
+14 glass, 15 lava, 16 iron ore. All solid except water/lava handling below.
+
+Worldgen placement (after the v3 cave pass, before trees):
+- Sand: if `noise(seed ^ 0x5A11D500, x, z, 40) < 1100`, for y in h-1..=h every
+  grass block or dirt becomes sand.
+- Cobblestone: if `noise(seed ^ 0x5B0B1200, x, z, 24) < 900`, for y in 12..=24
+  every stone becomes cobblestone.
+- Iron ore: for y in 4..12, stone with (x*13 + y*7 + z*11) % 9 == 0 becomes
+  iron ore.
+- Lava: for y in 0..6, stone with (x*5 + y*3 + z*17) % 11 == 0 becomes lava.
+- Glass and oak planks are not in worldgen; they are craftable/placeable.
+
+Physics v4 (§4 additions):
+- Swimming: if the block at the player's feet is water, vy is damped (×0.8,
+  clamped ≥ −0.8) and a jump input sets vy = 0.12 (swim up) instead of gravity.
+- Sprint: op `sprint` doubles horizontal speed this tick.
+- Sneak: op `sneak` halves horizontal speed this tick.
+- Water flow (§10) spreads water down and sideways with bounded levels.
+
+Crafting v3 (§12 additions): recipe 6 (1 oak log -> 4 oak planks), recipe 7
+(2 sand + 1 coal ore -> 1 glass), recipe 8 (4 cobblestone -> 1 stone).

@@ -7,15 +7,16 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use rustcraft::sim::{
-    terrain_column, Engine, Input, AIR, BARK, CORE, LEAF, LOAM, MOSS, ROCK, TURF, WATER, WIRE,
-};
+use rustcraft::sim::{terrain_column, Engine, Input, AIR};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
+
+mod sky;
+mod textures;
 
 const SEED: u64 = 1234;
 const TPS: f64 = 20.0;
@@ -24,23 +25,7 @@ const FB_H: usize = 225;
 const FOV: f64 = 1.1;
 const EYE: f64 = 1.62;
 
-fn block_color(id: u16) -> (u8, u8, u8) {
-    match id {
-        TURF => (96, 140, 70),
-        LOAM => (110, 84, 58),
-        ROCK => (110, 110, 116),
-        CORE => (230, 150, 60),
-        BARK => (92, 66, 44),
-        LEAF => (70, 160, 90),
-        MOSS => (120, 200, 120),
-        WATER => (50, 110, 200),
-        WIRE => (200, 60, 60),
-        _ => (200, 60, 200),
-    }
-}
-
 struct App {
-    window: Option<Window>,
     engine: Engine,
     cols: HashMap<(i64, i64), [u16; 128]>,
     tick: u64,
@@ -52,12 +37,17 @@ struct App {
     last: Instant,
     acc: f64,
     last_mouse: Option<(f64, f64)>,
+    // softbuffer resources, created once and reused across frames. The Surface
+    // owns the Window, so nothing borrows `self`.
+    ctx: Option<softbuffer::Context<OwnedDisplayHandle>>,
+    surface: Option<softbuffer::Surface<OwnedDisplayHandle, Window>>,
+    surf_w: u32,
+    surf_h: u32,
 }
 
 impl App {
     fn new() -> App {
         App {
-            window: None,
             engine: Engine::new(SEED),
             cols: HashMap::new(),
             tick: 0,
@@ -69,7 +59,15 @@ impl App {
             last: Instant::now(),
             acc: 0.0,
             last_mouse: None,
+            ctx: None,
+            surface: None,
+            surf_w: 0,
+            surf_h: 0,
         }
+    }
+
+    fn window(&self) -> Option<&Window> {
+        self.surface.as_ref().map(|s| s.window())
     }
 
     fn column(&mut self, x: i64, z: i64) -> [u16; 128] {
@@ -147,6 +145,9 @@ impl App {
                 let (mut x, mut y, mut z) = (ex, ey, ez);
                 let mut hit = AIR;
                 let mut steps = 0;
+                let mut hx = 0i64;
+                let mut hy = 0i64;
+                let mut hz = 0i64;
                 while steps < 160 {
                     let ix = x.floor() as i64;
                     let iy = y.floor() as i64;
@@ -154,6 +155,9 @@ impl App {
                     let b = self.block(ix, iy, iz);
                     if b != AIR {
                         hit = b;
+                        hx = ix;
+                        hy = iy;
+                        hz = iz;
                         break;
                     }
                     x += dx * 0.25;
@@ -162,22 +166,40 @@ impl App {
                     steps += 1;
                 }
                 let c = if hit != AIR {
-                    let (r, g, bl) = block_color(hit);
-                    let shade = (1.0 - steps as f64 / 160.0).max(0.25);
-                    (
-                        (r as f64 * shade) as u32,
-                        (g as f64 * shade) as u32,
-                        (bl as f64 * shade) as u32,
-                    )
+                    // Local coords within the hit block, in 0..1.
+                    let lx = x - hx as f64;
+                    let ly = y - hy as f64;
+                    let lz = z - hz as f64;
+                    // Pick the face from the dominant ray axis.
+                    let (ax, ay, az) = (dx.abs(), dy.abs(), dz.abs());
+                    let (face, tu, tv) = if ay >= ax && ay >= az {
+                        if dy < 0.0 {
+                            (0u8, lx, lz)
+                        } else {
+                            (1u8, lx, lz)
+                        }
+                    } else if ax >= az {
+                        if dx < 0.0 {
+                            (2u8, lz, ly)
+                        } else {
+                            (3u8, lz, ly)
+                        }
+                    } else if dz < 0.0 {
+                        (4u8, lx, ly)
+                    } else {
+                        (5u8, lx, ly)
+                    };
+                    let (r, g, b) =
+                        textures::texel(hit, face, (tu * 16.0) as u32, (tv * 16.0) as u32);
+                    let dist01 = (steps as f64 / 160.0).clamp(0.0, 1.0);
+                    sky::apply_fog((r, g, b), dist01)
+                } else if let Some((sr, sg, sb)) = sky::sun((dx, dy, dz), 0.9992) {
+                    (sr, sg, sb)
                 } else {
-                    let t = (dy * 0.5 + 0.5).clamp(0.0, 1.0);
-                    (
-                        (40.0 + 60.0 * t) as u32,
-                        (70.0 + 80.0 * t) as u32,
-                        (120.0 + 100.0 * t) as u32,
-                    )
+                    sky::sky_color(dy)
                 };
-                self.fb[py * FB_W + px] = 0xFF00_0000 | (c.0 << 16) | (c.1 << 8) | c.2;
+                self.fb[py * FB_W + px] =
+                    0xFF00_0000 | ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | (c.2 as u32);
             }
         }
         let cx = FB_W / 2;
@@ -190,26 +212,42 @@ impl App {
     }
 
     fn present(&mut self) {
-        let Some(window) = self.window.as_ref() else {
+        // The context and surface are created once in `resumed` and reused.
+        if self.surface.is_none() {
             return;
-        };
-        let Ok(ctx) = softbuffer::Context::new(window) else {
-            return;
-        };
-        let Ok(mut surface) = softbuffer::Surface::new(&ctx, window) else {
+        }
+        let Some(window) = self.window() else {
             return;
         };
         let size = window.inner_size();
-        let sw = std::num::NonZeroU32::new(size.width.max(1) as u32).unwrap();
-        let sh = std::num::NonZeroU32::new(size.height.max(1) as u32).unwrap();
-        if surface.resize(sw, sh).is_err() {
+        let sw = size.width.max(1) as u32;
+        let sh = size.height.max(1) as u32;
+        if sw == 0 || sh == 0 {
             return;
         }
+        if sw != self.surf_w || sh != self.surf_h {
+            let surface = self.surface.as_mut().unwrap();
+            if surface
+                .resize(
+                    std::num::NonZeroU32::new(sw).unwrap(),
+                    std::num::NonZeroU32::new(sh).unwrap(),
+                )
+                .is_err()
+            {
+                return;
+            }
+            self.surf_w = sw;
+            self.surf_h = sh;
+        }
+        let surface = self.surface.as_mut().unwrap();
         let Ok(mut buf) = surface.buffer_mut() else {
             return;
         };
         let bw = buf.width().get() as usize;
         let bh = buf.height().get() as usize;
+        if bw == 0 || bh == 0 || bw > FB_W * 4 || bh > FB_H * 4 {
+            return;
+        }
         for y in 0..bh {
             let sy = y * FB_H / bh;
             for x in 0..bw {
@@ -223,7 +261,7 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if self.surface.is_some() {
             return;
         }
         let window = event_loop
@@ -233,8 +271,14 @@ impl ApplicationHandler for App {
                     .with_inner_size(LogicalSize::new(800, 450)),
             )
             .expect("create window");
-        self.window = Some(window);
-        if let Some(w) = self.window.as_ref() {
+        // Build the softbuffer resources immediately, transferring the window
+        // into the Surface so it is owned and never borrows `self`.
+        let display = event_loop.owned_display_handle();
+        let ctx = softbuffer::Context::new(display).expect("softbuffer context");
+        let surface = softbuffer::Surface::new(&ctx, window).expect("softbuffer surface");
+        self.ctx = Some(ctx);
+        self.surface = Some(surface);
+        if let Some(w) = self.window() {
             w.request_redraw();
         }
     }
@@ -274,7 +318,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(w) = self.window.as_ref() {
+                if let Some(w) = self.window() {
                     let _ = w.set_cursor_grab(if state == ElementState::Pressed {
                         CursorGrabMode::Confined
                     } else {
@@ -296,7 +340,7 @@ impl ApplicationHandler for App {
                 }
                 self.render();
                 self.present();
-                if let Some(w) = self.window.as_ref() {
+                if let Some(w) = self.window() {
                     w.request_redraw();
                 }
             }
@@ -306,6 +350,13 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    // Leave a trace on stderr if the app panics.
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("emberfall-app panicked: {info}");
+        if let Some(loc) = info.location() {
+            eprintln!("  at {}:{}:{}", loc.file(), loc.line(), loc.column());
+        }
+    }));
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("run");

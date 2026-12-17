@@ -124,146 +124,140 @@ pub fn texel_raw(block: u16, face: u8, u: u32, v: u32) -> (u8, u8, u8) {
     let (mut r, mut g, mut b) = match block {
         TURF => {
             if side {
-                // Sides: ember loam with a grass fringe over the top rows.
+                // Sides: dirt brown with a saturated-green fringe on top rows.
                 let fringe = v <= 2 || (v == 3 && n > 0.45);
                 if fringe {
-                    let base = 0.55 + 0.45 * n;
-                    (70.0 * base, (118.0 + 38.0 * m) * base, 55.0 * base)
+                    let base = 0.7 + 0.3 * n;
+                    (72.0 * base, 140.0 * base, 44.0 * base)
                 } else {
-                    let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m);
-                    (112.0 * base, 84.0 * base, 58.0 * base)
+                    let base = (0.75 + 0.25 * n) * (0.9 + 0.2 * m);
+                    (134.0 * base, 96.0 * base, 67.0 * base)
                 }
             } else if face == 1 {
-                // Bottom: plain dirt.
-                let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m);
-                (112.0 * base, 84.0 * base, 58.0 * base)
+                // Bottom: dirt brown.
+                let base = (0.75 + 0.25 * n) * (0.9 + 0.2 * m);
+                (134.0 * base, 96.0 * base, 67.0 * base)
             } else {
-                // Top: layered greens, darker speckles, bright blades, soft
-                // mottling so large lawns are not uniform.
-                let base = 0.55 + 0.45 * n;
-                let speck = if n2 > 0.82 { 0.7 } else { 1.0 };
-                let patch = 0.88 + 0.24 * m;
-                (
-                    70.0 * base * speck * patch,
-                    (120.0 + 40.0 * n) * speck * patch,
-                    55.0 * base * speck * patch,
-                )
+                // Top: saturated green with darker speckles and soft mottling.
+                let speck = if n2 > 0.8 { 0.7 } else { 1.0 };
+                let base = (0.7 + 0.3 * n) * speck * (0.88 + 0.24 * m);
+                (72.0 * base, 148.0 * base, 44.0 * base)
             }
         }
         LOAM => {
-            // Dirt: warm browns, granular, with occasional pale pebbles.
-            let pebble = if n2 > 0.9 { 1.25 } else { 1.0 };
-            let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m) * pebble;
-            (112.0 * base, 84.0 * base, 58.0 * base)
+            // Dirt: medium brown, granular, occasional pale pebbles.
+            let pebble = if n2 > 0.9 { 1.2 } else { 1.0 };
+            let base = (0.75 + 0.25 * n) * (0.9 + 0.2 * m) * pebble;
+            (134.0 * base, 96.0 * base, 67.0 * base)
         }
         ROCK => {
-            // Stone: grey with darker crack lines and soft patchiness.
-            let crack = if n < 0.18 { 0.6 } else { 1.0 };
-            let base = (0.62 + 0.38 * n) * crack * (0.85 + 0.3 * m);
-            (112.0 * base, 112.0 * base, 118.0 * base)
+            // Stone: flat grey with subtle darker cracks.
+            let crack = if n < 0.18 { 0.78 } else { 1.0 };
+            let base = (0.8 + 0.2 * n) * crack;
+            (125.0 * base, 125.0 * base, 125.0 * base)
         }
         CORE => {
-            // Ember core: deep orange with bright glowing veins and hot spots.
-            let vein = if n2 > 0.78 { 1.0 } else { 0.0 };
-            let hot = if m > 0.8 && n > 0.6 { 0.35 } else { 0.0 };
-            let base = 0.6 + 0.4 * n;
+            // Coal ore: stone grey with black nugget clusters.
+            let nug = if n2 > 0.78 { 1.0 } else { 0.0 };
+            let base = (0.8 + 0.2 * n) * (0.9 + 0.2 * m);
             (
-                150.0 * base + 105.0 * vein + 60.0 * hot,
-                70.0 * base + 90.0 * vein + 35.0 * hot,
-                30.0 * base + 20.0 * vein,
+                125.0 * base * (1.0 - 0.8 * nug),
+                125.0 * base * (1.0 - 0.8 * nug),
+                125.0 * base * (1.0 - 0.8 * nug),
             )
         }
         BARK => {
             if face == 0 || face == 1 {
-                // Top/bottom: growth rings around the trunk centre.
+                // Top/bottom: concentric growth rings.
                 let cx = u as f64 - 7.5;
                 let cy = v as f64 - 7.5;
-                let ring = ((cx * cx + cy * cy).sqrt() * 1.1 + n * 1.5).sin();
-                let base = 0.6 + 0.25 * ring + 0.15 * n;
-                (110.0 * base, 82.0 * base, 54.0 * base)
+                let ring = ((cx * cx + cy * cy).sqrt() * 1.1 + n * 1.2).sin();
+                let base = 0.7 + 0.2 * ring + 0.1 * n;
+                (150.0 * base, 120.0 * base, 75.0 * base)
             } else {
-                // Sides: strong vertical grain, darker fissures.
+                // Sides: vertical brown bark grain with darker fissures.
                 let grain = noise(block, face, u, 0) * 0.6 + n * 0.4;
                 let fissure = if grain < 0.3 { 0.7 } else { 1.0 };
-                let base = (0.55 + 0.45 * grain) * fissure * (0.88 + 0.24 * m);
-                (96.0 * base, 68.0 * base, 44.0 * base)
+                let base = (0.7 + 0.3 * grain) * fissure * (0.9 + 0.2 * m);
+                (102.0 * base, 81.0 * base, 50.0 * base)
             }
         }
         LEAF => {
-            // Leaves: translucent-look greens — brighter, airier, with darker
-            // holes where the hash is very low.
-            let hole = if n < 0.14 { 0.55 } else { 1.0 };
-            let glow = 0.9 + 0.25 * m;
-            let base = (0.6 + 0.4 * n) * hole * glow;
-            (58.0 * base, (140.0 + 40.0 * n2) * base, 78.0 * base)
+            // Leaves: green with small darker holes.
+            let hole = if n < 0.14 { 0.5 } else { 1.0 };
+            let base = (0.7 + 0.3 * n) * hole * (0.9 + 0.2 * m);
+            (58.0 * base, 140.0 * base, 40.0 * base)
         }
         MOSS => {
-            // Moss: bright saturated green, soft mottling.
-            let base = (0.65 + 0.35 * n) * (0.85 + 0.3 * m);
-            (95.0 * base, 190.0 * base, 105.0 * base)
+            // Moss: soft green, gentle mottling.
+            let base = (0.75 + 0.25 * n) * (0.9 + 0.2 * m);
+            (110.0 * base, 170.0 * base, 90.0 * base)
         }
         WATER => {
-            // Water: translucent blues with horizontal ripples and slow sheen.
+            // Water: translucent blue with horizontal ripple sheen.
             let ripple = 0.5 + 0.5 * ((v as f64) * 0.9 + n * 2.0).sin();
             let sheen = 0.9 + 0.2 * m;
-            let base = (0.6 + 0.4 * ripple) * sheen;
-            (40.0 * base, (95.0 + 35.0 * n) * base, 190.0 * base)
+            let base = (0.7 + 0.3 * ripple) * sheen;
+            (50.0 * base, (100.0 + 30.0 * ripple) * base, 190.0 * base)
         }
         WIRE => {
-            // Wire: red with a bright filament line down the middle column.
+            // Redstone: stone grey with a red filament line down the middle.
             let filament = if u == TEX as u32 / 2 { 1.0 } else { 0.0 };
-            let base = 0.6 + 0.4 * n;
-            (150.0 * base + 100.0 * filament, 45.0 * base, 45.0 * base)
+            let base = (0.8 + 0.2 * n) * (0.9 + 0.2 * m);
+            (
+                125.0 * base * (1.0 - filament) + 200.0 * filament,
+                125.0 * base * (1.0 - filament) + 30.0 * filament,
+                125.0 * base * (1.0 - filament) + 30.0 * filament,
+            )
         }
         ASHGRIT => {
-            // Ashgrit: dark grey-brown gritty patches.
-            let base = (0.5 + 0.5 * n) * (0.85 + 0.3 * m);
-            (86.0 * base, 78.0 * base, 70.0 * base)
+            // Gravel: grey-brown mixed pebbles.
+            let peb = if m > 0.6 { 0.85 } else { 1.0 };
+            let base = (0.7 + 0.3 * n) * peb;
+            (130.0 * base, 124.0 * base, 118.0 * base)
         }
         SAND => {
-            // Sand: pale warm grains, fine speckle.
-            let base = 0.7 + 0.3 * n;
-            (218.0 * base, 196.0 * base, 140.0 * base)
+            // Sand: pale warm uniform grains.
+            let base = 0.85 + 0.15 * n;
+            (219.0 * base, 207.0 * base, 163.0 * base)
         }
         COBBLE => {
-            // Cobblestone: grey with angular crack cells.
-            let cell = if (u / 4 + v / 4) % 2 == 0 { 0.8 } else { 1.0 };
-            let crack = if n < 0.2 { 0.6 } else { 1.0 };
-            let base = (0.6 + 0.4 * n) * cell * crack * (0.85 + 0.3 * m);
-            (120.0 * base, 120.0 * base, 124.0 * base)
+            // Cobblestone: grey with rounded darker blobs.
+            let blob = if m > 0.55 { 0.8 } else { 1.0 };
+            let base = (0.8 + 0.2 * n) * blob;
+            (128.0 * base, 128.0 * base, 128.0 * base)
         }
         PLANKS => {
-            // Oak planks: horizontal board grain with darker seams.
-            let board = v / 4;
-            let seam = if v % 4 == 0 { 0.7 } else { 1.0 };
-            let grain = 0.6 + 0.4 * noise(block, face, u, board * 7);
-            let base = grain * seam * (0.88 + 0.24 * m);
-            (170.0 * base, 130.0 * base, 80.0 * base)
+            // Oak planks: horizontal tan boards with dark seams.
+            let seam = if v % 4 == 0 { 0.65 } else { 1.0 };
+            let grain = 0.75 + 0.25 * noise(block, face, u, (v / 4) * 7);
+            let base = grain * seam * (0.9 + 0.2 * m);
+            (160.0 * base, 128.0 * base, 78.0 * base)
         }
         GLASS => {
-            // Glass: near-transparent pale blue with an edge frame.
+            // Glass: near-clear pale blue with a light frame border.
             let edge = u == 0 || v == 0 || u == TEX as u32 - 1 || v == TEX as u32 - 1;
             if edge {
-                (200.0, 220.0, 235.0)
+                (225.0, 238.0, 245.0)
             } else {
-                (170.0 + 30.0 * n, 205.0 + 20.0 * n, 235.0)
+                (170.0 + 20.0 * n, 205.0 + 15.0 * n, 230.0)
             }
         }
         LAVA => {
-            // Lava: bright orange/yellow with flowing cracks.
+            // Lava: bright orange/yellow with darker crust cracks.
             let flow = 0.5 + 0.5 * ((v as f64) * 0.8 + n * 2.0).sin();
-            let crack = if n < 0.25 { 0.5 } else { 1.0 };
-            let base = (0.6 + 0.4 * flow) * crack;
-            (230.0 * base, 110.0 * base + 60.0 * flow, 30.0 * base)
+            let crust = if n < 0.25 { 0.55 } else { 1.0 };
+            let base = (0.7 + 0.3 * flow) * crust;
+            (250.0 * base, 140.0 * base + 50.0 * flow, 30.0 * base)
         }
         IRON => {
-            // Iron ore: grey stone with metallic flecks.
-            let fleck = if n2 > 0.8 { 1.0 } else { 0.0 };
-            let base = (0.6 + 0.4 * n) * (0.85 + 0.3 * m);
+            // Iron ore: stone grey with tan/orange nuggets.
+            let nug = if n2 > 0.8 { 1.0 } else { 0.0 };
+            let base = (0.8 + 0.2 * n) * (0.9 + 0.2 * m);
             (
-                118.0 * base + 90.0 * fleck,
-                118.0 * base + 88.0 * fleck,
-                122.0 * base + 80.0 * fleck,
+                125.0 * base * (1.0 - nug) + 190.0 * nug,
+                125.0 * base * (1.0 - nug) + 150.0 * nug,
+                125.0 * base * (1.0 - nug) + 110.0 * nug,
             )
         }
         ASHGRIT => {
